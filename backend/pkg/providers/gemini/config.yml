@@ -1,0 +1,159 @@
+simple:
+  model: gemini-3.1-flash-lite
+  temperature: 0.7
+  top_p: 0.95
+  n: 1
+  max_tokens: 1024
+  price:
+    input: 0.25
+    output: 1.5
+    cache_read: 0.025
+
+simple_json:
+  model: gemini-3.1-flash-lite
+  temperature: 0.7
+  top_p: 0.95
+  n: 1
+  max_tokens: 1024
+  json: true
+  price:
+    input: 0.25
+    output: 1.5
+    cache_read: 0.025
+
+primary_agent:
+  model: gemini-3.1-flash-lite
+  temperature: 1.0
+  top_p: 0.95
+  n: 1
+  max_tokens: 3072
+  reasoning:
+    effort: low
+  price:
+    input: 0.25
+    output: 1.5
+    cache_read: 0.025
+
+assistant:
+  model: gemini-3.1-flash-lite
+  temperature: 1.0
+  top_p: 0.95
+  n: 1
+  max_tokens: 3072
+  reasoning:
+    effort: low
+  price:
+    input: 0.25
+    output: 1.5
+    cache_read: 0.025
+
+generator:
+  model: gemini-3.1-flash-lite
+  temperature: 1.0
+  top_p: 0.95
+  n: 1
+  max_tokens: 4096
+  reasoning:
+    effort: low
+  price:
+    input: 0.25
+    output: 1.5
+    cache_read: 0.025
+
+refiner:
+  model: gemini-3.1-flash-lite
+  temperature: 1.0
+  top_p: 0.95
+  n: 1
+  max_tokens: 3072
+  reasoning:
+    effort: low
+  price:
+    input: 0.25
+    output: 1.5
+    cache_read: 0.025
+
+adviser:
+  model: gemini-3.1-flash-lite
+  temperature: 1.0
+  top_p: 0.95
+  n: 1
+  max_tokens: 1536
+  reasoning:
+    effort: low
+  price:
+    input: 0.25
+    output: 1.5
+    cache_read: 0.025
+
+reflector:
+  model: gemini-3.1-flash-lite
+  temperature: 1.0
+  top_p: 0.95
+  n: 1
+  max_tokens: 1024
+  price:
+    input: 0.25
+    output: 1.5
+    cache_read: 0.025
+
+searcher:
+  model: gemini-3.1-flash-lite
+  temperature: 1.0
+  top_p: 0.95
+  n: 1
+  max_tokens: 1536
+  price:
+    input: 0.25
+    output: 1.5
+    cache_read: 0.025
+
+enricher:
+  model: gemini-3.1-flash-lite
+  temperature: 1.0
+  top_p: 0.95
+  n: 1
+  max_tokens: 1024
+  price:
+    input: 0.25
+    output: 1.5
+    cache_read: 0.025
+
+coder:
+  model: gemini-3.1-flash-lite
+  temperature: 1.0
+  top_p: 0.95
+  n: 1
+  max_tokens: 3072
+  reasoning:
+    effort: low
+  price:
+    input: 0.25
+    output: 1.5
+    cache_read: 0.025
+
+installer:
+  model: gemini-3.1-flash-lite
+  temperature: 1.0
+  top_p: 0.95
+  n: 1
+  max_tokens: 2048
+  reasoning:
+    effort: low
+  price:
+    input: 0.25
+    output: 1.5
+    cache_read: 0.025
+
+pentester:
+  model: gemini-3.1-flash-lite
+  temperature: 1.0
+  top_p: 0.95
+  n: 1
+  max_tokens: 2048
+  reasoning:
+    effort: low
+  price:
+    input: 0.25
+    output: 1.5
+    cache_read: 0.025
