@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -16,6 +17,7 @@ import (
 	"pentagi/pkg/docker"
 	obs "pentagi/pkg/observability"
 	"pentagi/pkg/observability/langfuse"
+	"pentagi/pkg/scope"
 
 	"github.com/docker/docker/api/types/container"
 	"github.com/sirupsen/logrus"
@@ -130,6 +132,11 @@ func (t *terminal) Handle(ctx context.Context, name string, args json.RawMessage
 		if err := json.Unmarshal(args, &action); err != nil {
 			logger.WithError(err).Error("failed to unmarshal terminal action")
 			return "", fmt.Errorf("failed to unmarshal terminal action: %w", err)
+		}
+		if policy := scope.ParsePolicy(os.Getenv("SCOPE_ALLOWED_TARGETS"), os.Getenv("SCOPE_BLOCKED_TARGETS")); policy != nil {
+			if err := policy.CheckCommand(action.Input); err != nil {
+				return t.wrapCommandResult(ctx, args, name, "", err)
+			}
 		}
 		timeout := t.normalizeExecTimeout(time.Duration(action.Timeout) * time.Second)
 		if timeout > 0 {

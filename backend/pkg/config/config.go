@@ -108,6 +108,16 @@ type Config struct {
 	// GeminiRateLimitRPM caps outbound Gemini requests per minute (client-side throttle).
 	// Defaults to 13 (just under the free-tier's 15 RPM) when left at 0/unset.
 	GeminiRateLimitRPM int `env:"GEMINI_RATE_LIMIT_RPM" envDefault:"13"`
+	// GeminiConfigPath optionally points to an external YAML config file that overrides
+	// the embedded backend/pkg/providers/gemini/config.yml at runtime (no rebuild needed).
+	GeminiConfigPath string `env:"GEMINI_CONFIG_PATH"`
+	// GeminiFallbackModel optionally specifies a backup Gemini model to retry once on
+	// HTTP 429 (rate limit) or 5xx transient errors.
+	GeminiFallbackModel string `env:"GEMINI_FALLBACK_MODEL"`
+
+	// === Scope Guardrails ===
+	ScopeAllowedTargets string `env:"SCOPE_ALLOWED_TARGETS"`
+	ScopeBlockedTargets string `env:"SCOPE_BLOCKED_TARGETS"`
 
 	// === LLM Provider: AWS Bedrock ===
 	BedrockRegion       string `env:"BEDROCK_REGION" envDefault:"us-east-1"`

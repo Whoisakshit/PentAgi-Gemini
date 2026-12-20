@@ -1,0 +1,41 @@
+# Optional hardened Docker Compose overlay:
+#   docker compose -f docker-compose.yml -f docker-compose.hardened.yml up -d
+#
+# Replaces direct /var/run/docker.sock mounting inside the pentagi container
+# with a restricted docker-socket-proxy and adds an application healthcheck.
+
+services:
+  docker-socket-proxy:
+    image: tecnativa/docker-socket-proxy:0.3
+    container_name: pentagi-docker-proxy
+    restart: unless-stopped
+    environment:
+      - CONTAINERS=1
+      - IMAGES=1
+      - NETWORKS=1
+      - EXEC=1
+      - INFO=1
+      - VERSION=1
+      - POST=1
+      - AUTH=0
+      - SECRETS=0
+      - SWARM=0
+    volumes:
+      - ${PENTAGI_DOCKER_SOCKET:-/var/run/docker.sock}:/var/run/docker.sock:ro
+    networks:
+      - pentagi-network
+
+  pentagi:
+    depends_on:
+      docker-socket-proxy:
+        condition: service_started
+      pgvector:
+        condition: service_healthy
+    environment:
+      - DOCKER_HOST=tcp://docker-socket-proxy:2375
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q --no-check-certificate -O /dev/null https://127.0.0.1:8443/api/v1/info || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 20s

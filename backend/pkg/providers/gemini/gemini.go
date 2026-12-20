@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"os"
+	"strings"
 	"time"
 
 	"pentagi/pkg/config"
@@ -84,6 +86,21 @@ func DefaultProviderConfig() (*pconfig.ProviderConfig, error) {
 	return BuildProviderConfig(configData)
 }
 
+// LoadProviderConfig loads a Gemini provider YAML config from configPath when set,
+// falling back to the embedded config.yml when configPath is empty.
+func LoadProviderConfig(configPath string) (*pconfig.ProviderConfig, error) {
+	if configPath == "" {
+		return DefaultProviderConfig()
+	}
+
+	configData, err := os.ReadFile(configPath)
+	if err != nil {
+		return nil, fmt.Errorf("failed to read Gemini config file %q: %w", configPath, err)
+	}
+
+	return BuildProviderConfig(configData)
+}
+
 func DefaultModels() (pconfig.ModelsConfig, error) {
 	configData, err := configFS.ReadFile("models.yml")
 	if err != nil {
@@ -98,6 +115,7 @@ type geminiProvider struct {
 	models         pconfig.ModelsConfig
 	providerName   provider.ProviderName
 	providerConfig *pconfig.ProviderConfig
+	fallbackModel  string
 }
 
 func New(
@@ -145,11 +163,20 @@ func New(
 		return nil, err
 	}
 
+	if providerConfig == nil {
+		var cfgErr error
+		providerConfig, cfgErr = LoadProviderConfig(cfg.GeminiConfigPath)
+		if cfgErr != nil {
+			return nil, cfgErr
+		}
+	}
+
 	return &geminiProvider{
 		llm:            client,
 		models:         models,
 		providerName:   providerName,
 		providerConfig: providerConfig,
+		fallbackModel:  strings.TrimSpace(cfg.GeminiFallbackModel),
 	}, nil
 }
 
@@ -192,15 +219,38 @@ func (p *geminiProvider) ModelWithPrefix(opt pconfig.ProviderOptionsType) string
 	return p.Model(opt)
 }
 
+func isRetryableGeminiError(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	for _, needle := range []string{"429", "resource_exhausted", "rate limit", "quota", "500", "502", "503", "504", "unavailable"} {
+		if strings.Contains(msg, needle) {
+			return true
+		}
+	}
+	return false
+}
+
+func (p *geminiProvider) shouldFallback(opt pconfig.ProviderOptionsType, err error) bool {
+	if p.fallbackModel == "" || !isRetryableGeminiError(err) {
+		return false
+	}
+	return !strings.EqualFold(p.Model(opt), p.fallbackModel)
+}
+
 func (p *geminiProvider) Call(
 	ctx context.Context,
 	opt pconfig.ProviderOptionsType,
 	prompt string,
 ) (string, error) {
-	return provider.WrapGenerateFromSinglePrompt(
-		ctx, p, opt, p.llm, prompt,
-		p.providerConfig.GetOptionsForType(opt)...,
-	)
+	opts := p.providerConfig.GetOptionsForType(opt)
+	resp, err := provider.WrapGenerateFromSinglePrompt(ctx, p, opt, p.llm, prompt, opts...)
+	if err != nil && p.shouldFallback(opt, err) {
+		fallbackOpts := append(append([]llms.CallOption{}, opts...), llms.WithModel(p.fallbackModel))
+		return provider.WrapGenerateFromSinglePrompt(ctx, p, opt, p.llm, prompt, fallbackOpts...)
+	}
+	return resp, err
 }
 
 func (p *geminiProvider) CallEx(
@@ -209,12 +259,15 @@ func (p *geminiProvider) CallEx(
 	chain []llms.MessageContent,
 	streamCb streaming.Callback,
 ) (*llms.ContentResponse, error) {
-	return provider.WrapGenerateContent(
-		ctx, p, opt, p.llm.GenerateContent, chain,
-		append([]llms.CallOption{
-			llms.WithStreamingFunc(streamCb),
-		}, p.providerConfig.GetOptionsForType(opt)...)...,
-	)
+	baseOpts := append([]llms.CallOption{
+		llms.WithStreamingFunc(streamCb),
+	}, p.providerConfig.GetOptionsForType(opt)...)
+	resp, err := provider.WrapGenerateContent(ctx, p, opt, p.llm.GenerateContent, chain, baseOpts...)
+	if err != nil && p.shouldFallback(opt, err) {
+		fallbackOpts := append(append([]llms.CallOption{}, baseOpts...), llms.WithModel(p.fallbackModel))
+		return provider.WrapGenerateContent(ctx, p, opt, p.llm.GenerateContent, chain, fallbackOpts...)
+	}
+	return resp, err
 }
 
 func (p *geminiProvider) CallWithTools(
@@ -224,13 +277,16 @@ func (p *geminiProvider) CallWithTools(
 	tools []llms.Tool,
 	streamCb streaming.Callback,
 ) (*llms.ContentResponse, error) {
-	return provider.WrapGenerateContent(
-		ctx, p, opt, p.llm.GenerateContent, chain,
-		append([]llms.CallOption{
-			llms.WithTools(tools),
-			llms.WithStreamingFunc(streamCb),
-		}, p.providerConfig.GetOptionsForType(opt)...)...,
-	)
+	baseOpts := append([]llms.CallOption{
+		llms.WithTools(tools),
+		llms.WithStreamingFunc(streamCb),
+	}, p.providerConfig.GetOptionsForType(opt)...)
+	resp, err := provider.WrapGenerateContent(ctx, p, opt, p.llm.GenerateContent, chain, baseOpts...)
+	if err != nil && p.shouldFallback(opt, err) {
+		fallbackOpts := append(append([]llms.CallOption{}, baseOpts...), llms.WithModel(p.fallbackModel))
+		return provider.WrapGenerateContent(ctx, p, opt, p.llm.GenerateContent, chain, fallbackOpts...)
+	}
+	return resp, err
 }
 
 func (p *geminiProvider) GetUsage(info map[string]any) pconfig.CallUsage {
