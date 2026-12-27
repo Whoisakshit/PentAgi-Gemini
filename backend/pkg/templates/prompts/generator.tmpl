@@ -156,6 +156,14 @@ Each subtask MUST:
    - Consider both automated tools and manual verification
    - Incorporate proper documentation throughout
 
+3. **Default Web Audit Workflow (URL-only / minimal prompt)**
+   When `<user_task><input>` gives just a URL or brief request for an authorized web security assessment (no custom step-by-step plan required), do NOT generate 7–10 vague subtasks. Generate this tight **4-subtask plan** using the pre-installed single-pass helpers (if `<previous_tasks>` exists, instruct step 1 to call `get_assessment_context` first):
+   1. **Recon & baseline scan**: Run `/usr/local/bin/web-recon <url>` (WAF, `httpx -json`, `katana`, JS/secret scan, `tech-fuzz`, `web-probes`, `nuclei`).
+   2. **TLS, server & API audit**: Run `/usr/local/bin/web-tls-check <url>` (`whatweb`, `testssl.sh`, `nikto`) and `/usr/local/bin/web-api-audit <url>` (`gau`/`waybackurls`, `kiterunner`, optional `openapi_url`/`local_dir` for `schemathesis`/`trufflehog`).
+   3. **Browser & OCR inspection**: Run `/usr/local/bin/web-browser --url <url> --forms --links --ocr` to inspect SPAs, forms, XHR/fetch endpoints, and extract screenshot text locally via Tesseract OCR. Never run `pip install playwright`.
+   4. **Evidence validation & report**: Validate observed outputs (call `record_finding` as `confirmed` only with concrete proof, otherwise `needs_review`) and produce a concise summary report with prioritized remediations.
+   If the user asks for something narrow (e.g., only TLS, only one endpoint, or non-web task), tailor a smaller plan instead of forcing all 4 steps.
+
 ## TASK PLANNING STRATEGIES
 
 1. **Research and Exploration Phase**
