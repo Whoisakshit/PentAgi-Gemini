@@ -46,12 +46,17 @@ This repository is intended for:
 
 Compared to the original PentAGI:
 
-- ✅ Integrated Google Gemini as the default LLM
-- ✅ Simplified environment configuration
-- ✅ Updated model configuration
-- ✅ Reduced dependency on external providers
-- ✅ Lower API usage and operational cost
-- ✅ Improved setup experience
+- ✅ **Google Gemini as default provider** (`gemini-3.1-flash-lite` free-tier friendly)
+- ✅ **Client-side rate limiter** (`GEMINI_RATE_LIMIT_RPM=13`, staying safely under the 15 RPM free-tier cap)
+- ✅ **Hang & timeout protections** — 60s HTTP timeout on Gemini requests, 180s default terminal timeout, loop detector enabled, fast-fail on cancellations / daily quota exhaustion, and skipping unnecessary tool-call ID probing on startup
+- ✅ **Multi-model & fallback support** — external `GEMINI_CONFIG_PATH` override (no rebuild required), `GEMINI_FALLBACK_MODEL` on 429/5xx/timeouts (fixing `WithModel` override precedence), plus cross-provider `FallbackProvider`
+- ✅ **Structured evidence store & auto-capture** (`backend/pkg/evidence/`) — zero-token parsing of `nmap`, `naabu`, `httpx -jsonl`, `nuclei`, `dalfox`, `auth-diff`, `tech-fuzz`, and `web-probes`, plus `record_finding` tool and Markdown report generation
+- ✅ **Scope guardrails** (`SCOPE_ALLOWED_TARGETS` / `SCOPE_BLOCKED_TARGETS`)
+- ✅ **SecOps Triage Dashboard & Assessment API** (`/api/v1/flows/:flowID/assessment/`)
+- ✅ **Antigravity Operator CLI & MCP Server** (`scripts/pentagi_operator.py`, `scripts/pentagi_mcp.py`) with approval gates for flow creation
+- ✅ **Custom web pentest worker image** (`Dockerfile.pentest-web` with `/usr/local/bin/web-recon` pipeline) and hardened Docker overlay (`docker-compose.hardened.yml`)
+
+See [`QUOTA_REDUCTION_CHANGES.md`](QUOTA_REDUCTION_CHANGES.md), [`scripts/README_OPERATOR.md`](scripts/README_OPERATOR.md), and [`scripts/README_WEB_IMAGE.md`](scripts/README_WEB_IMAGE.md) for details.
 
 ---
 
@@ -78,17 +83,43 @@ cd PentAgi-Gemini
 cp .env.example .env
 ```
 
-Edit `.env`
+Edit `.env` (see [`.env.example`](.env.example) for all options):
 
 ```env
-GOOGLE_API_KEY=YOUR_API_KEY
-CAI_MODEL=gemini-2.5-flash
+GEMINI_API_KEY=YOUR_GEMINI_API_KEY
+GEMINI_SERVER_URL=https://generativelanguage.googleapis.com
+GEMINI_RATE_LIMIT_RPM=13
+
+# Recommended free-tier anti-hang & loop limits
+HTTP_CLIENT_TIMEOUT=60
+TERMINAL_TOOL_TIMEOUT=180
+EXECUTION_MONITOR_ENABLED=true
+EXECUTION_MONITOR_SAME_TOOL_LIMIT=3
+EXECUTION_MONITOR_TOTAL_TOOL_LIMIT=6
+MAX_GENERAL_AGENT_TOOL_CALLS=30
+MAX_LIMITED_AGENT_TOOL_CALLS=8
+AGENT_PLANNING_STEP_ENABLED=false
+
+# Optional: custom web pentest worker image (after building Dockerfile.pentest-web)
+DOCKER_DEFAULT_IMAGE_FOR_PENTEST=pentagi-kali-web:local
 ```
 
-### Start PentAGI
+### Optional: Build the custom web pentest image
 
 ```bash
-docker compose up -d
+docker build -f Dockerfile.pentest-web -t pentagi-kali-web:local .
+```
+
+### Build & start PentAGI
+
+```bash
+docker compose up -d --build
+```
+
+For the hardened Compose overlay:
+
+```bash
+docker compose -f docker-compose.yml -f docker-compose.hardened.yml up -d
 ```
 
 ### Open the Web Interface

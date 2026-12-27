@@ -3,7 +3,7 @@
 Thin, zero-dependency Python wrapper over verified PentAGI REST endpoints (`/api/v1`) from `backend/pkg/server/router.go`.
 
 ## Environment Variables
-- `PENTAGI_API_URL` (default: `https://localhost:8443`)
+- `PENTAGI_API_URL` (default: `https://127.0.0.1:8443`)
 - `PENTAGI_API_TOKEN` (Bearer API token generated in PentAGI Settings)
 - `PENTAGI_INSECURE_SSL` (`true` for local self-signed certs)
 
@@ -13,6 +13,7 @@ python scripts/pentagi_operator.py --insecure health
 python scripts/pentagi_operator.py --insecure flows
 python scripts/pentagi_operator.py --insecure flow 1
 python scripts/pentagi_operator.py --insecure tasks 1
+python scripts/pentagi_operator.py --insecure assessment 1
 python scripts/pentagi_operator.py --insecure logs 1 --kind agent
 python scripts/pentagi_operator.py --insecure providers
 python scripts/pentagi_operator.py --insecure settings
