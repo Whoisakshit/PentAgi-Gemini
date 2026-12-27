@@ -528,6 +528,13 @@ func (fp *flowProvider) callWithRetries(
 				}
 				return nil, fmt.Errorf("context canceled while calling agent chain: %w", cancelErr)
 			}
+			errLower := strings.ToLower(err.Error())
+			if strings.Contains(errLower, "per day") ||
+				strings.Contains(errLower, "perday") ||
+				strings.Contains(errLower, "daily quota") ||
+				strings.Contains(errLower, "requests per day") {
+				return nil, fmt.Errorf("daily API quota exhausted while calling agent chain: %w", err)
+			}
 			errs = append(errs, err)
 			logger.WithFields(logrus.Fields{
 				"retry_iteration": idx,
