@@ -49,20 +49,23 @@ class PentAGIOperator:
     def health(self) -> Any:
         return self.request("GET", "/info")
 
-    def list_flows(self) -> Any:
-        return self.request("GET", "/flows/")
+    def list_flows(self, page: int = 1, page_size: int = 50) -> Any:
+        return self.request("GET", f"/flows/?page={page}&pageSize={page_size}&type=init")
 
     def get_flow(self, flow_id: int) -> Any:
         return self.request("GET", f"/flows/{flow_id}")
 
-    def get_tasks(self, flow_id: int) -> Any:
-        return self.request("GET", f"/flows/{flow_id}/tasks/")
+    def get_tasks(self, flow_id: int, page: int = 1, page_size: int = 50) -> Any:
+        return self.request("GET", f"/flows/{flow_id}/tasks/?page={page}&pageSize={page_size}&type=init")
 
-    def get_logs(self, flow_id: int, kind: str) -> Any:
+    def get_assessment(self, flow_id: int) -> Any:
+        return self.request("GET", f"/flows/{flow_id}/assessment/")
+
+    def get_logs(self, flow_id: int, kind: str, page: int = 1, page_size: int = 50) -> Any:
         endpoint_map = {
-            "agent": f"/flows/{flow_id}/agentlogs/",
-            "term": f"/flows/{flow_id}/termlogs/",
-            "msg": f"/flows/{flow_id}/msglogs/",
+            "agent": f"/flows/{flow_id}/agentlogs/?page={page}&pageSize={page_size}&type=init",
+            "term": f"/flows/{flow_id}/termlogs/?page={page}&pageSize={page_size}&type=init",
+            "msg": f"/flows/{flow_id}/msglogs/?page={page}&pageSize={page_size}&type=init",
         }
         if kind not in endpoint_map:
             raise ValueError(f"Unsupported log kind: {kind}")
@@ -79,8 +82,6 @@ class PentAGIOperator:
             "input": input_text,
             "provider": model_provider,
         }
-        if model:
-            payload["model"] = model
         return self.request("POST", "/flows/", payload)
 
 
@@ -88,7 +89,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="PentAGI Operator CLI (Phase 3)")
     parser.add_argument(
         "--url",
-        default=os.environ.get("PENTAGI_API_URL", "https://localhost:8443"),
+        default=os.environ.get("PENTAGI_API_URL", "https://127.0.0.1:8443"),
         help="PentAGI base URL (default: env PENTAGI_API_URL or https://localhost:8443)",
     )
     parser.add_argument(
@@ -107,6 +108,9 @@ def main() -> int:
 
     p_tasks = sub.add_parser("tasks", help="List tasks for a flow")
     p_tasks.add_argument("flow_id", type=int)
+
+    p_assess = sub.add_parser("assessment", help="Fetch validated findings, assets, and markdown report")
+    p_assess.add_argument("flow_id", type=int)
 
     p_logs = sub.add_parser("logs", help="Fetch logs for a flow")
     p_logs.add_argument("flow_id", type=int)
@@ -142,6 +146,8 @@ def main() -> int:
             result = op.get_flow(args.flow_id)
         elif args.cmd == "tasks":
             result = op.get_tasks(args.flow_id)
+        elif args.cmd == "assessment":
+            result = op.get_assessment(args.flow_id)
         elif args.cmd == "logs":
             result = op.get_logs(args.flow_id, args.kind)
         elif args.cmd == "providers":

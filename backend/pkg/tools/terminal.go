@@ -15,6 +15,7 @@ import (
 
 	"pentagi/pkg/database"
 	"pentagi/pkg/docker"
+	"pentagi/pkg/evidence"
 	obs "pentagi/pkg/observability"
 	"pentagi/pkg/observability/langfuse"
 	"pentagi/pkg/scope"
@@ -243,7 +244,13 @@ func (t *terminal) ExecCommand(
 		}
 	}
 
-	return t.getExecResult(ctx, createResp.ID, timeout)
+	output, err := t.getExecResult(ctx, createResp.ID, timeout)
+	if err == nil && output != "" {
+		if capErr := evidence.CaptureFromCommandOutput(t.flowID, command, output, evidence.DefaultStore()); capErr != nil {
+			logrus.WithContext(ctx).WithError(capErr).Debug("failed to auto-capture command output into evidence store")
+		}
+	}
+	return output, err
 }
 
 func (t *terminal) getExecResult(ctx context.Context, id string, timeout time.Duration) (string, error) {

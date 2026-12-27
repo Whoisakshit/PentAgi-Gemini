@@ -1,9 +1,10 @@
-import { AlertTriangle, CheckCircle2, FileSearch, Server, ShieldAlert, Upload } from 'lucide-react';
-import { ChangeEvent, useMemo, useState } from 'react';
+import { AlertTriangle, CheckCircle2, Download, FileSearch, RefreshCw, Server, ShieldAlert, Upload } from 'lucide-react';
+import { ChangeEvent, useCallback, useEffect, useMemo, useState } from 'react';
 
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
+import { api, getApiErrorMessage, unwrapApiResponse } from '@/lib/axios';
 
 export type Severity = 'critical' | 'high' | 'medium' | 'low' | 'info';
 export type ValidationStatus = 'confirmed' | 'needs_review' | 'unverified' | 'false_positive';
@@ -42,7 +43,23 @@ export interface FlowAssessment {
     flow_id: number;
 }
 
-const SAMPLE_ASSESSMENT: FlowAssessment = {
+interface FlowSummary {
+    id: number;
+    status?: string;
+    title?: string;
+}
+
+interface FlowsListResponse {
+    flows: FlowSummary[];
+    total: number;
+}
+
+interface FlowAssessmentResponse {
+    assessment: FlowAssessment;
+    markdown: string;
+}
+
+const EMPTY_ASSESSMENT: FlowAssessment = {
     flow_id: 0,
     assets: [],
     findings: [],
@@ -57,11 +74,63 @@ const severityBadgeVariant: Record<Severity, 'destructive' | 'default' | 'second
 };
 
 export function DashboardSecOps() {
-    const [assessment, setAssessment] = useState<FlowAssessment>(SAMPLE_ASSESSMENT);
+    const [flows, setFlows] = useState<FlowSummary[]>([]);
+    const [selectedFlowId, setSelectedFlowId] = useState<number | null>(null);
+    const [assessment, setAssessment] = useState<FlowAssessment>(EMPTY_ASSESSMENT);
+    const [markdownReport, setMarkdownReport] = useState<string>('');
     const [severityFilter, setSeverityFilter] = useState<string>('all');
     const [statusFilter, setStatusFilter] = useState<string>('all');
     const [selectedFindingId, setSelectedFindingId] = useState<string | null>(null);
+    const [isLoading, setIsLoading] = useState<boolean>(false);
     const [loadError, setLoadError] = useState<string | null>(null);
+
+    const loadFlowAssessment = useCallback(async (flowId: number) => {
+        setIsLoading(true);
+        try {
+            const res = await api.get<FlowAssessmentResponse>(`/flows/${flowId}/assessment/`);
+            const data = unwrapApiResponse(res);
+            const nextAssessment: FlowAssessment = {
+                flow_id: data.assessment?.flow_id ?? flowId,
+                assets: Array.isArray(data.assessment?.assets) ? data.assessment.assets : [],
+                findings: Array.isArray(data.assessment?.findings) ? data.assessment.findings : [],
+            };
+            setAssessment(nextAssessment);
+            setMarkdownReport(data.markdown ?? '');
+            setSelectedFindingId(nextAssessment.findings[0]?.id ?? null);
+            setLoadError(null);
+        } catch (err) {
+            setLoadError(getApiErrorMessage(err, 'Failed to load flow assessment'));
+        } finally {
+            setIsLoading(false);
+        }
+    }, []);
+
+    useEffect(() => {
+        let cancelled = false;
+
+        const init = async () => {
+            try {
+                const res = await api.get<FlowsListResponse>('/flows/?page=1&pageSize=50&type=init');
+                const data = unwrapApiResponse(res);
+                if (cancelled) return;
+                const list = Array.isArray(data.flows) ? data.flows : [];
+                setFlows(list);
+                if (list.length > 0 && list[0]) {
+                    setSelectedFlowId(list[0].id);
+                    await loadFlowAssessment(list[0].id);
+                }
+            } catch (err) {
+                if (!cancelled) {
+                    setLoadError(getApiErrorMessage(err, 'Unable to load flows list'));
+                }
+            }
+        };
+
+        void init();
+        return () => {
+            cancelled = true;
+        };
+    }, [loadFlowAssessment]);
 
     const handleFileUpload = async (e: ChangeEvent<HTMLInputElement>) => {
         const file = e.target.files?.[0];
@@ -75,11 +144,23 @@ export function DashboardSecOps() {
                 assets: Array.isArray(parsed.assets) ? parsed.assets : [],
                 findings: Array.isArray(parsed.findings) ? parsed.findings : [],
             });
+            setMarkdownReport('');
             setSelectedFindingId(parsed.findings?.[0]?.id ?? null);
             setLoadError(null);
         } catch (err) {
             setLoadError(err instanceof Error ? err.message : 'Failed to parse assessment JSON');
         }
+    };
+
+    const handleDownloadMarkdown = () => {
+        if (!markdownReport) return;
+        const blob = new Blob([markdownReport], { type: 'text/markdown;charset=utf-8' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = `pentagi-flow-${assessment.flow_id}-report.md`;
+        a.click();
+        URL.revokeObjectURL(url);
     };
 
     const filteredFindings = useMemo(() => {
@@ -104,28 +185,75 @@ export function DashboardSecOps() {
                 <div>
                     <h2 className="text-lg font-semibold tracking-tight">SecOps Triage &amp; Evidence Viewer</h2>
                     <p className="text-muted-foreground text-sm">
-                        Inspect discovered assets, validated findings, and structured evidence exported from{' '}
-                        <code>pkg/evidence</code>.
+                        Live discovered assets, validated findings, and structured evidence from PentAGI flows.
                     </p>
                 </div>
-                <label className="inline-flex cursor-pointer items-center gap-2">
-                    <input
-                        accept="application/json"
-                        className="hidden"
-                        onChange={handleFileUpload}
-                        type="file"
-                    />
-                    <Button
-                        asChild
-                        size="sm"
-                        variant="outline"
-                    >
-                        <span>
-                            <Upload className="mr-2 size-4" />
-                            Load Assessment JSON
-                        </span>
-                    </Button>
-                </label>
+                <div className="flex flex-wrap items-center gap-2">
+                    {flows.length > 0 && (
+                        <select
+                            aria-label="Select assessment flow"
+                            className="bg-background rounded-md border px-2.5 py-1.5 text-sm"
+                            onChange={(e) => {
+                                const id = Number(e.target.value);
+                                setSelectedFlowId(id);
+                                void loadFlowAssessment(id);
+                            }}
+                            value={selectedFlowId ?? ''}
+                        >
+                            {flows.map((flow) => (
+                                <option
+                                    key={flow.id}
+                                    value={flow.id}
+                                >
+                                    Flow #{flow.id}
+                                    {flow.title ? ` — ${flow.title}` : ''}
+                                </option>
+                            ))}
+                        </select>
+                    )}
+
+                    {selectedFlowId != null && (
+                        <Button
+                            disabled={isLoading}
+                            onClick={() => void loadFlowAssessment(selectedFlowId)}
+                            size="sm"
+                            variant="outline"
+                        >
+                            <RefreshCw className={`mr-2 size-4 ${isLoading ? 'animate-spin' : ''}`} />
+                            Refresh
+                        </Button>
+                    )}
+
+                    {markdownReport && (
+                        <Button
+                            onClick={handleDownloadMarkdown}
+                            size="sm"
+                            variant="outline"
+                        >
+                            <Download className="mr-2 size-4" />
+                            Export Report (.md)
+                        </Button>
+                    )}
+
+                    <label className="inline-flex cursor-pointer items-center gap-2">
+                        <input
+                            accept="application/json"
+                            className="hidden"
+                            onChange={handleFileUpload}
+                            type="file"
+                        />
+                        <Button
+                            asChild
+                            size="sm"
+                            variant="outline"
+                        >
+                            <span>
+                                <Upload className="mr-2 size-4" />
+                                Import JSON
+                            </span>
+                        </Button>
+                    </label>
+                </div>
             </div>
 
             {loadError && (
@@ -216,8 +344,7 @@ export function DashboardSecOps() {
                     <CardContent>
                         {filteredFindings.length === 0 ? (
                             <p className="text-muted-foreground text-sm">
-                                No findings loaded. Click &ldquo;Load Assessment JSON&rdquo; to inspect a{' '}
-                                <code>flow-&lt;id&gt;.json</code> file.
+                                No findings recorded for this flow yet. Run a scan or click &ldquo;Import JSON&rdquo;.
                             </p>
                         ) : (
                             <div className="flex flex-col gap-2">
@@ -310,11 +437,11 @@ export function DashboardSecOps() {
             <Card>
                 <CardHeader>
                     <CardTitle>Discovered Assets</CardTitle>
-                    <CardDescription>Hosts, ports, and services parsed from reconnaissance outputs.</CardDescription>
+                    <CardDescription>Hosts, ports, and services parsed automatically from recon outputs.</CardDescription>
                 </CardHeader>
                 <CardContent>
                     {assessment.assets.length === 0 ? (
-                        <p className="text-muted-foreground text-sm">No assets loaded yet.</p>
+                        <p className="text-muted-foreground text-sm">No assets recorded for this flow yet.</p>
                     ) : (
                         <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
                             {assessment.assets.map((asset, idx) => (

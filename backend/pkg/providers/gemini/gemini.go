@@ -52,10 +52,14 @@ func (t *rateLimitedTransport) RoundTrip(req *http.Request) (*http.Response, err
 	return t.next.RoundTrip(req)
 }
 
+// defaultGeminiHTTPTimeout bounds every Gemini HTTP request (including body reads
+// and rate-limiter waits) when HTTP_CLIENT_TIMEOUT is unset or <= 0.
+const defaultGeminiHTTPTimeout = 60 * time.Second
+
 //go:embed config.yml models.yml
 var configFS embed.FS
 
-const GeminiAgentModel = "gemini-2.5-flash"
+const GeminiAgentModel = "gemini-3.1-flash-lite"
 
 const defaultGeminiHost = "generativelanguage.googleapis.com"
 
@@ -149,8 +153,14 @@ func New(
 	}
 	rateLimited := newRateLimitedTransport(customTransport, rpm)
 
+	httpTimeout := defaultGeminiHTTPTimeout
+	if cfg.HTTPClientTimeout > 0 {
+		httpTimeout = time.Duration(cfg.HTTPClientTimeout) * time.Second
+	}
+
 	opts = append(opts, googleai.WithHTTPClient(&http.Client{
 		Transport: rateLimited,
+		Timeout:   httpTimeout,
 	}))
 
 	models, err := DefaultModels()
@@ -224,7 +234,7 @@ func isRetryableGeminiError(err error) bool {
 		return false
 	}
 	msg := strings.ToLower(err.Error())
-	for _, needle := range []string{"429", "resource_exhausted", "rate limit", "quota", "500", "502", "503", "504", "unavailable"} {
+	for _, needle := range []string{"429", "resource_exhausted", "rate limit", "quota", "500", "502", "503", "504", "unavailable", "timeout", "deadline exceeded"} {
 		if strings.Contains(msg, needle) {
 			return true
 		}
@@ -246,7 +256,7 @@ func (p *geminiProvider) Call(
 ) (string, error) {
 	opts := p.providerConfig.GetOptionsForType(opt)
 	resp, err := provider.WrapGenerateFromSinglePrompt(ctx, p, opt, p.llm, prompt, opts...)
-	if err != nil && p.shouldFallback(opt, err) {
+	if err != nil && ctx.Err() == nil && p.shouldFallback(opt, err) {
 		fallbackOpts := append(append([]llms.CallOption{}, opts...), llms.WithModel(p.fallbackModel))
 		return provider.WrapGenerateFromSinglePrompt(ctx, p, opt, p.llm, prompt, fallbackOpts...)
 	}
@@ -263,7 +273,7 @@ func (p *geminiProvider) CallEx(
 		llms.WithStreamingFunc(streamCb),
 	}, p.providerConfig.GetOptionsForType(opt)...)
 	resp, err := provider.WrapGenerateContent(ctx, p, opt, p.llm.GenerateContent, chain, baseOpts...)
-	if err != nil && p.shouldFallback(opt, err) {
+	if err != nil && ctx.Err() == nil && p.shouldFallback(opt, err) {
 		fallbackOpts := append(append([]llms.CallOption{}, baseOpts...), llms.WithModel(p.fallbackModel))
 		return provider.WrapGenerateContent(ctx, p, opt, p.llm.GenerateContent, chain, fallbackOpts...)
 	}
@@ -282,7 +292,7 @@ func (p *geminiProvider) CallWithTools(
 		llms.WithStreamingFunc(streamCb),
 	}, p.providerConfig.GetOptionsForType(opt)...)
 	resp, err := provider.WrapGenerateContent(ctx, p, opt, p.llm.GenerateContent, chain, baseOpts...)
-	if err != nil && p.shouldFallback(opt, err) {
+	if err != nil && ctx.Err() == nil && p.shouldFallback(opt, err) {
 		fallbackOpts := append(append([]llms.CallOption{}, baseOpts...), llms.WithModel(p.fallbackModel))
 		return provider.WrapGenerateContent(ctx, p, opt, p.llm.GenerateContent, chain, fallbackOpts...)
 	}
@@ -294,5 +304,7 @@ func (p *geminiProvider) GetUsage(info map[string]any) pconfig.CallUsage {
 }
 
 func (p *geminiProvider) GetToolCallIDTemplate(ctx context.Context, prompter templates.Prompter) (string, error) {
-	return provider.DetermineToolCallIDTemplate(ctx, p, pconfig.OptionsTypeSimple, prompter, GeminiToolCallIDTemplate)
+	// Return the known Gemini template directly to avoid burning 1-9 free-tier
+	// API calls (and stalling createFlow) on startup probing.
+	return GeminiToolCallIDTemplate, nil
 }

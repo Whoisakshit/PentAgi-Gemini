@@ -819,10 +819,14 @@ func (fte *flowToolsExecutor) GetAssistantExecutor(cfg AssistantExecutorConfig) 
 	definitions := []llms.FunctionDefinition{
 		registryDefinitions[TerminalToolName],
 		registryDefinitions[FileToolName],
+		registryDefinitions[RecordFindingToolName],
+		registryDefinitions[GetAssessmentContextToolName],
 	}
 	handlers := map[string]ExecutorHandler{
-		TerminalToolName: term.Handle,
-		FileToolName:     term.Handle,
+		TerminalToolName:             term.Handle,
+		FileToolName:                 term.Handle,
+		RecordFindingToolName:        handleRecordFinding(fte.flowID),
+		GetAssessmentContextToolName: handleGetAssessmentContext(fte.flowID),
 	}
 
 	browser := NewBrowserTool(
@@ -1380,16 +1384,20 @@ func (fte *flowToolsExecutor) GetPentesterExecutor(cfg PentesterExecutorConfig) 
 			registryDefinitions[SearchToolName],
 			registryDefinitions[TerminalToolName],
 			registryDefinitions[FileToolName],
+			registryDefinitions[RecordFindingToolName],
+			registryDefinitions[GetAssessmentContextToolName],
 		},
 		handlers: map[string]ExecutorHandler{
-			HackResultToolName:  cfg.HackResult,
-			AdviceToolName:      cfg.Adviser,
-			CoderToolName:       cfg.Coder,
-			MaintenanceToolName: cfg.Installer,
-			MemoristToolName:    cfg.Memorist,
-			SearchToolName:      cfg.Searcher,
-			TerminalToolName:    term.Handle,
-			FileToolName:        term.Handle,
+			HackResultToolName:           cfg.HackResult,
+			AdviceToolName:               cfg.Adviser,
+			CoderToolName:                cfg.Coder,
+			MaintenanceToolName:          cfg.Installer,
+			MemoristToolName:             cfg.Memorist,
+			SearchToolName:               cfg.Searcher,
+			TerminalToolName:             term.Handle,
+			FileToolName:                 term.Handle,
+			RecordFindingToolName:        handleRecordFinding(fte.flowID),
+			GetAssessmentContextToolName: handleGetAssessmentContext(fte.flowID),
 		},
 		barriers: map[string]struct{}{
 			HackResultToolName: {},

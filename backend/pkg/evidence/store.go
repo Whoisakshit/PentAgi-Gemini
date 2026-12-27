@@ -20,11 +20,20 @@ type DiscoveredAsset struct {
 	State    string `json:"state,omitempty"`
 }
 
+// ContextNote stores persistent pivot, credential-reference, or endpoint context across tasks.
+type ContextNote struct {
+	Category string `json:"category"`
+	Key      string `json:"key"`
+	Value    string `json:"value"`
+}
+
 // FlowAssessment holds persistent findings and discovered assets for a single flow.
 type FlowAssessment struct {
-	FlowID   int64             `json:"flow_id"`
-	Assets   []DiscoveredAsset `json:"assets"`
-	Findings []Finding         `json:"findings"`
+	FlowID    int64             `json:"flow_id"`
+	Assets    []DiscoveredAsset `json:"assets"`
+	Endpoints []string          `json:"endpoints,omitempty"`
+	Notes     []ContextNote     `json:"notes,omitempty"`
+	Findings  []Finding         `json:"findings"`
 }
 
 // ValidationSummary summarizes QA checks across a slice of findings.

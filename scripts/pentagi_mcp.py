@@ -45,6 +45,16 @@ TOOLS = [
         },
     },
     {
+        "name": "pentagi_get_assessment",
+        "description": "Fetch validated findings, discovered assets, and Markdown report for a flow (read-only).",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"flow_id": {"type": "integer"}},
+            "required": ["flow_id"],
+            "additionalProperties": False,
+        },
+    },
+    {
         "name": "pentagi_get_logs",
         "description": "Fetch agent, terminal, or message logs for a PentAGI flow (read-only).",
         "inputSchema": {
@@ -81,7 +91,7 @@ TOOLS = [
 
 
 def make_operator() -> PentAGIOperator:
-    base_url = os.environ.get("PENTAGI_API_URL", "https://localhost:8443")
+    base_url = os.environ.get("PENTAGI_API_URL", "https://127.0.0.1:8443")
     token = os.environ.get("PENTAGI_API_TOKEN", "")
     insecure = os.environ.get("PENTAGI_INSECURE_SSL", "").lower() in ("1", "true", "yes")
     return PentAGIOperator(base_url, token, insecure_ssl=insecure)
@@ -97,6 +107,8 @@ def call_tool(name: str, args: dict[str, Any]) -> Any:
         return op.get_flow(int(args["flow_id"]))
     if name == "pentagi_get_tasks":
         return op.get_tasks(int(args["flow_id"]))
+    if name == "pentagi_get_assessment":
+        return op.get_assessment(int(args["flow_id"]))
     if name == "pentagi_get_logs":
         return op.get_logs(int(args["flow_id"]), str(args.get("kind", "agent")))
     if name == "pentagi_list_providers":
@@ -119,7 +131,10 @@ def send_response(msg_id: Any, result: Any = None, error: dict[str, Any] | None 
 
 
 def main() -> int:
-    for line in sys.stdin:
+    while True:
+        line = sys.stdin.readline()
+        if not line:
+            break
         line = line.strip()
         if not line:
             continue

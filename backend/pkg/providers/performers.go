@@ -982,15 +982,23 @@ func (fp *flowProvider) performSimpleChain(
 		if err == nil {
 			break
 		} else {
-			if errors.Is(err, context.Canceled) {
+			if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || ctx.Err() != nil {
+				return "", err
+			}
+			errLower := strings.ToLower(err.Error())
+			if strings.Contains(errLower, "per day") ||
+				strings.Contains(errLower, "perday") ||
+				strings.Contains(errLower, "daily quota") ||
+				strings.Contains(errLower, "requests per day") {
 				return "", err
 			}
 
+			timer := time.NewTimer(time.Second * 5)
 			select {
 			case <-ctx.Done():
+				timer.Stop()
 				return "", ctx.Err()
-			case <-time.After(time.Second * 5):
-			default:
+			case <-timer.C:
 			}
 		}
 	}

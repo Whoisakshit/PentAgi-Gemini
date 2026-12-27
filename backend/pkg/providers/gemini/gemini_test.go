@@ -46,6 +46,8 @@ func TestIsRetryableGeminiError(t *testing.T) {
 		{errors.New("HTTP 429 Too Many Requests"), true},
 		{errors.New("RESOURCE_EXHAUSTED: quota exceeded"), true},
 		{errors.New("503 Service Unavailable"), true},
+		{errors.New("context deadline exceeded"), true},
+		{errors.New("Client.Timeout exceeded"), true},
 	}
 
 	for _, tc := range cases {
