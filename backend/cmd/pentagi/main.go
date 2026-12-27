@@ -42,7 +42,7 @@ func main() {
 	)
 	defer cancelOnSignal()
 
-	logrus.Infof("Starting PentAGI %s", version.GetBinaryVersion())
+	logrus.Infof("Starting Vulnix %s", version.GetBinaryVersion())
 
 	cfg, err := config.NewConfig()
 	if err != nil {

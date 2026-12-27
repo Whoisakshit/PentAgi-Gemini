@@ -193,7 +193,7 @@ function FlowBrowser() {
                         <EmptyTitle>On-Demand Live Browser</EmptyTitle>
                         <EmptyDescription>
                             Uses 0 MB RAM/CPU while stopped. Start it to watch or interact with the worker container&apos;s
-                            Chromium browser over noVNC — PentAGI&apos;s <code>web-browser</code> Playwright tool attaches
+                            Chromium browser over noVNC — Vulnix&apos;s <code>web-browser</code> Playwright tool attaches
                             automatically via CDP when running.
                         </EmptyDescription>
                     </EmptyHeader>

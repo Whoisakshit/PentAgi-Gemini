@@ -158,7 +158,7 @@ export function DashboardSecOps() {
         const url = URL.createObjectURL(blob);
         const a = document.createElement('a');
         a.href = url;
-        a.download = `pentagi-flow-${assessment.flow_id}-report.md`;
+        a.download = `vulnix-flow-${assessment.flow_id}-report.md`;
         a.click();
         URL.revokeObjectURL(url);
     };
@@ -185,7 +185,7 @@ export function DashboardSecOps() {
                 <div>
                     <h2 className="text-lg font-semibold tracking-tight">SecOps Triage &amp; Evidence Viewer</h2>
                     <p className="text-muted-foreground text-sm">
-                        Live discovered assets, validated findings, and structured evidence from PentAGI flows.
+                        Live discovered assets, validated findings, and structured evidence from Vulnix flows.
                     </p>
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
