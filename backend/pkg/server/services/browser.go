@@ -1,10 +1,10 @@
 package services
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"net/http/httputil"
 	"net/url"
@@ -22,6 +22,7 @@ import (
 	"github.com/docker/docker/api/types/container"
 	"github.com/docker/docker/api/types/network"
 	"github.com/docker/docker/client"
+	"github.com/docker/docker/pkg/stdcopy"
 	"github.com/gin-gonic/gin"
 	"github.com/jinzhu/gorm"
 )
@@ -33,6 +34,7 @@ const (
 
 type browserStatusPayload struct {
 	Running       bool   `json:"running"`
+	VNC           bool   `json:"vnc"`
 	Chrome        bool   `json:"chrome"`
 	CDPReady      bool   `json:"cdp_ready"`
 	ContainerName string `json:"container_name"`
@@ -101,27 +103,31 @@ func (s *BrowserService) resolveAuthorizedContainer(c *gin.Context) (uint64, str
 
 func (s *BrowserService) execBrowserUI(ctx context.Context, containerName string, args ...string) ([]byte, error) {
 	cmd := append([]string{"/usr/local/bin/browser-ui"}, args...)
+	// Keep Tty: false so closing the exec stream cannot send SIGHUP to detached daemons.
 	createResp, err := s.dockerClient.ContainerExecCreate(ctx, containerName, container.ExecOptions{
 		Cmd:          cmd,
 		AttachStdout: true,
 		AttachStderr: true,
-		Tty:          true,
+		Tty:          false,
 	})
 	if err != nil {
 		return nil, err
 	}
 
-	attachResp, err := s.dockerClient.ContainerExecAttach(ctx, createResp.ID, container.ExecAttachOptions{Tty: true})
+	attachResp, err := s.dockerClient.ContainerExecAttach(ctx, createResp.ID, container.ExecAttachOptions{Tty: false})
 	if err != nil {
 		return nil, err
 	}
 	defer attachResp.Close()
 
-	out, err := io.ReadAll(attachResp.Reader)
-	if err != nil {
+	var stdout, stderr bytes.Buffer
+	if _, err := stdcopy.StdCopy(&stdout, &stderr, attachResp.Reader); err != nil {
 		return nil, err
 	}
-	return out, nil
+	if stdout.Len() > 0 {
+		return stdout.Bytes(), nil
+	}
+	return stderr.Bytes(), nil
 }
 
 func parseBrowserStatusJSON(raw []byte, flowID uint64, containerName string) browserStatusPayload {
@@ -137,12 +143,14 @@ func parseBrowserStatusJSON(raw []byte, flowID uint64, containerName string) bro
 	if start >= 0 && end > start {
 		var parsed struct {
 			Running  bool `json:"running"`
+			VNC      bool `json:"vnc"`
 			Chrome   bool `json:"chrome"`
 			CDPReady bool `json:"cdp_ready"`
 			CDPPort  int  `json:"cdp_port"`
 		}
 		if err := json.Unmarshal([]byte(text[start:end+1]), &parsed); err == nil {
 			payload.Running = parsed.Running
+			payload.VNC = parsed.VNC
 			payload.Chrome = parsed.Chrome
 			payload.CDPReady = parsed.CDPReady
 			if parsed.CDPPort > 0 {

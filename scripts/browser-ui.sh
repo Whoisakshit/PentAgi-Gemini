@@ -59,38 +59,58 @@ stop_proc() {
     fi
 }
 
+spawn_detached() {
+    local name="$1"
+    local logfile="$2"
+    shift 2
+    python3 - "$logfile" "$@" <<'PY' >"$STATE_DIR/$name.pid"
+import subprocess, sys
+logfile, cmd = sys.argv[1], sys.argv[2:]
+with open(logfile, "ab", buffering=0) as logf:
+    p = subprocess.Popen(
+        cmd,
+        stdin=subprocess.DEVNULL,
+        stdout=logf,
+        stderr=subprocess.STDOUT,
+        start_new_session=True,
+        close_fds=True,
+    )
+print(p.pid)
+PY
+}
+
 start_all() {
     local url="${1:-about:blank}"
     export DISPLAY="$DISPLAY_NUM"
 
     if ! is_running xvfb; then
         rm -f "/tmp/.X99-lock" "/tmp/.X11-unix/X99" 2>/dev/null || true
-        nohup Xvfb "$DISPLAY_NUM" -screen 0 1280x720x16 -nolisten tcp -ac >/tmp/browser-ui/xvfb.log 2>&1 &
-        echo $! >"$STATE_DIR/xvfb.pid"
+        spawn_detached xvfb "$STATE_DIR/xvfb.log" \
+            Xvfb "$DISPLAY_NUM" -screen 0 1280x720x16 -nolisten tcp -ac
         sleep 0.8
     fi
 
     if ! is_running fluxbox && command -v fluxbox >/dev/null 2>&1; then
-        nohup fluxbox >/tmp/browser-ui/fluxbox.log 2>&1 &
-        echo $! >"$STATE_DIR/fluxbox.pid"
+        spawn_detached fluxbox "$STATE_DIR/fluxbox.log" fluxbox
         sleep 0.3
     fi
 
     if ! is_running x11vnc; then
-        nohup x11vnc -display "$DISPLAY_NUM" -forever -shared -nopw -localhost -rfbport "$VNC_PORT" -quiet -wait 30 -defer 30 >/tmp/browser-ui/x11vnc.log 2>&1 &
-        echo $! >"$STATE_DIR/x11vnc.pid"
-        sleep 0.4
+        spawn_detached x11vnc "$STATE_DIR/x11vnc.log" \
+            x11vnc -display "$DISPLAY_NUM" -forever -shared -nopw -localhost -rfbport "$VNC_PORT" -quiet -wait 30 -defer 30
+        sleep 0.5
     fi
 
     if ! is_running websockify; then
-        nohup websockify --web="$NOVNC_WEB" "0.0.0.0:$NOVNC_PORT" "127.0.0.1:$VNC_PORT" >/tmp/browser-ui/websockify.log 2>&1 &
-        echo $! >"$STATE_DIR/websockify.pid"
-        sleep 0.4
+        spawn_detached websockify "$STATE_DIR/websockify.log" \
+            websockify --web="$NOVNC_WEB" "0.0.0.0:$NOVNC_PORT" "127.0.0.1:$VNC_PORT"
+        sleep 0.5
     fi
 
     find_chrome
     if ! is_running chrome && [ -n "$CHROME_BIN" ]; then
-        nohup "$CHROME_BIN" \
+        spawn_detached chrome "$STATE_DIR/chrome.log" \
+            "$CHROME_BIN" \
             --no-sandbox \
             --disable-setuid-sandbox \
             --disable-dev-shm-usage \
@@ -110,9 +130,8 @@ start_all() {
             --user-data-dir="$PROFILE_DIR" \
             --remote-debugging-address=127.0.0.1 \
             --remote-debugging-port="$CDP_PORT" \
-            "$url" >/tmp/browser-ui/chrome.log 2>&1 &
-        echo $! >"$STATE_DIR/chrome.pid"
-        sleep 1.0
+            "$url"
+        sleep 1.2
     elif [ "$url" != "about:blank" ]; then
         open_url "$url"
     fi
@@ -126,7 +145,7 @@ open_url() {
         echo "URL required" >&2
         exit 2
     fi
-    if ! is_running chrome; then
+    if ! is_running chrome || ! is_running x11vnc || ! is_running websockify; then
         start_all "$url"
         return
     fi
@@ -161,14 +180,18 @@ stop_all() {
 }
 
 print_status() {
-    local novnc=false cdp=false chrome=false
+    local novnc=false vnc=false cdp=false chrome=false running=false
     is_running websockify && novnc=true
+    is_running x11vnc && vnc=true
     is_running chrome && chrome=true
     if curl -fsS --max-time 1 "http://127.0.0.1:$CDP_PORT/json/version" >/dev/null 2>&1; then
         cdp=true
     fi
-    printf '{"running":%s,"chrome":%s,"cdp_ready":%s,"novnc_port":%s,"cdp_port":%s}\n' \
-        "$novnc" "$chrome" "$cdp" "$NOVNC_PORT" "$CDP_PORT"
+    if [ "$novnc" = true ] && [ "$vnc" = true ] && [ "$chrome" = true ]; then
+        running=true
+    fi
+    printf '{"running":%s,"vnc":%s,"chrome":%s,"cdp_ready":%s,"novnc_port":%s,"cdp_port":%s}\n' \
+        "$running" "$vnc" "$chrome" "$cdp" "$NOVNC_PORT" "$CDP_PORT"
 }
 
 case "${1:-status}" in

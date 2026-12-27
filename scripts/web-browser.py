@@ -7,6 +7,7 @@ Single-command, low-RAM Playwright browser helper for PentAGI agents.
 """
 import argparse
 import json
+import os
 import subprocess
 import sys
 import urllib.request
@@ -36,7 +37,16 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="Optimized Playwright browser tool for PentAGI")
     parser.add_argument("--url", required=True, help="Target URL to open")
     parser.add_argument("--wait-ms", type=int, default=1500, help="Extra wait after DOM load in ms")
-    parser.add_argument("--timeout", type=int, default=20000, help="Navigation timeout in ms")
+    parser.add_argument("--post-wait-ms", type=int, default=2000, help="Extra wait after fill/click/enter in ms")
+    parser.add_argument("--timeout", type=int, default=20000, help="Navigation/action timeout in ms")
+    parser.add_argument("--fill", action="append", default=[], help="Fill field as CSS_SELECTOR=VALUE (repeatable)")
+    parser.add_argument("--click", default="", help="Click CSS selector after filling fields")
+    parser.add_argument("--press-enter", action="store_true", help="Press Enter on the last filled field")
+    parser.add_argument("--cookies-in", default="", help="Load cookies from JSON file")
+    parser.add_argument("--cookies-out", default="", help="Save cookies to JSON file")
+    parser.add_argument("--cookies-header", action="store_true", help="Print Cookie header summary")
+    parser.add_argument("--save-state", default="", help="Save Playwright storage_state JSON")
+    parser.add_argument("--load-state", default="", help="Load Playwright storage_state JSON (headless mode)")
     parser.add_argument("--screenshot", default="", help="Save PNG screenshot to this path")
     parser.add_argument("--ocr", action="store_true", help="Run local Tesseract OCR on screenshot")
     parser.add_argument("--links", action="store_true", help="List unique discovered links (max 50)")
@@ -61,24 +71,75 @@ def main() -> int:
                 page = context.pages[0] if context.pages else context.new_page()
             else:
                 browser = p.chromium.launch(headless=True, args=LOW_RAM_ARGS)
-                context = browser.new_context(
-                    ignore_https_errors=True,
-                    viewport={"width": 1280, "height": 720},
-                )
+                ctx_kwargs = {
+                    "ignore_https_errors": True,
+                    "viewport": {"width": 1280, "height": 720},
+                }
+                if args.load_state and os.path.isfile(args.load_state):
+                    ctx_kwargs["storage_state"] = args.load_state
+                context = browser.new_context(**ctx_kwargs)
                 page = context.new_page()
 
-            def on_req(req):
-                if req.resource_type in ("xhr", "fetch") and len(network_reqs) < 30:
-                    network_reqs.append(f"{req.method} {req.url}")
+            if args.cookies_in and os.path.isfile(args.cookies_in):
+                with open(args.cookies_in, "r", encoding="utf-8") as cf:
+                    cookies = json.load(cf)
+                if isinstance(cookies, list) and cookies:
+                    context.add_cookies(cookies)
 
-            page.on("request", on_req)
+            def on_resp(resp):
+                req = resp.request
+                if (req.resource_type in ("xhr", "fetch") or req.method != "GET") and len(network_reqs) < 40:
+                    network_reqs.append(f"{req.method} {resp.status} {req.url}")
+
+            page.on("response", on_resp)
             resp = page.goto(args.url, wait_until="domcontentloaded", timeout=args.timeout)
             if args.wait_ms > 0:
                 page.wait_for_timeout(args.wait_ms)
 
+            did_action = False
+            last_selector = ""
+            for pair in args.fill:
+                if "=" not in pair:
+                    continue
+                sel, val = pair.split("=", 1)
+                sel = sel.strip()
+                page.locator(sel).first.fill(val, timeout=args.timeout)
+                last_selector = sel
+                did_action = True
+
+            if args.click:
+                page.locator(args.click.strip()).first.click(timeout=args.timeout)
+                did_action = True
+            elif args.press_enter and last_selector:
+                page.locator(last_selector).first.press("Enter", timeout=args.timeout)
+                did_action = True
+
+            if did_action and args.post_wait_ms > 0:
+                try:
+                    page.wait_for_load_state("domcontentloaded", timeout=min(args.timeout, 8000))
+                except Exception:
+                    pass
+                page.wait_for_timeout(args.post_wait_ms)
+
+            if args.cookies_out:
+                cookies = context.cookies()
+                with open(args.cookies_out, "w", encoding="utf-8") as cf:
+                    json.dump(cookies, cf, indent=2)
+                print(f"[COOKIES] saved={args.cookies_out} count={len(cookies)}")
+
+            if args.save_state:
+                context.storage_state(path=args.save_state)
+                print(f"[STATE] saved={args.save_state}")
+
             status = resp.status if resp else 0
             title = page.title() or ""
             print(f"[BROWSER] status={status} url={page.url} title={title!r} live={reused_live}")
+
+            if args.cookies_header:
+                cookies = context.cookies()
+                hdr = "; ".join(f"{c['name']}={c['value']}" for c in cookies if c.get("name"))
+                print("=== COOKIE HEADER ===")
+                print(f"Cookie: {hdr[: args.max_chars]}")
 
             if network_reqs:
                 print("=== XHR/FETCH ===")
