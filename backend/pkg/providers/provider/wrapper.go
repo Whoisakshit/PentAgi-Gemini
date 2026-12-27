@@ -19,7 +19,7 @@ import (
 )
 
 const (
-	MaxTooManyRequestsRetries = 10
+	MaxTooManyRequestsRetries = 4
 	TooManyRequestsRetryDelay = 5 * time.Second
 )
 
@@ -149,8 +149,8 @@ func WrapGenerateFromSinglePrompt(
 		resp *llms.ContentResponse
 	)
 
-	// Inject prefixed model name into call options
-	callOptions := append(options, llms.WithModel(modelWithPrefix))
+	// Inject prefixed model name as default so caller overrides (e.g. fallback models) take precedence
+	callOptions := append([]llms.CallOption{llms.WithModel(modelWithPrefix)}, options...)
 
 	for idx := range MaxTooManyRequestsRetries {
 		resp, err = llm.GenerateContent(ctx, []llms.MessageContent{msg}, callOptions...)
@@ -269,8 +269,8 @@ func WrapGenerateContent(
 		resp *llms.ContentResponse
 	)
 
-	// Inject prefixed model name into call options
-	callOptions := append(options, llms.WithModel(modelWithPrefix))
+	// Inject prefixed model name as default so caller overrides (e.g. fallback models) take precedence
+	callOptions := append([]llms.CallOption{llms.WithModel(modelWithPrefix)}, options...)
 
 	for idx := range MaxTooManyRequestsRetries {
 		resp, err = fn(ctx, messages, callOptions...)
@@ -374,6 +374,13 @@ func isTooManyRequestsError(err error) bool {
 	}
 
 	errStr := strings.ToLower(err.Error())
+	// Do not retry daily quota exhaustion; it cannot recover within seconds.
+	if strings.Contains(errStr, "per day") ||
+		strings.Contains(errStr, "perday") ||
+		strings.Contains(errStr, "daily quota") ||
+		strings.Contains(errStr, "requests per day") {
+		return false
+	}
 	if strings.Contains(errStr, "statuscode: 429") {
 		return true
 	}

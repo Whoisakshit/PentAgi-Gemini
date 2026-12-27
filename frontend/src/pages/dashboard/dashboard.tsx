@@ -10,6 +10,7 @@ import { usePageStorageKeys } from '@/hooks/use-page-storage-keys';
 import { cn } from '@/lib/utils';
 import { DashboardAnalytics } from '@/pages/dashboard/dashboard-analytics';
 import { DashboardOverview } from '@/pages/dashboard/dashboard-overview';
+import { DashboardSecOps } from '@/pages/dashboard/dashboard-secops';
 
 const periodOptions: { label: string; value: UsageStatsPeriod }[] = [
     { label: 'Week', value: UsageStatsPeriod.Week },
@@ -102,6 +103,7 @@ function Dashboard() {
                         <TabsList>
                             <TabsTrigger value="analytics">Analytics</TabsTrigger>
                             <TabsTrigger value="overview">Overview</TabsTrigger>
+                            <TabsTrigger value="secops">SecOps Triage</TabsTrigger>
                         </TabsList>
 
                         {activeTab === 'analytics' && (
@@ -141,6 +143,10 @@ function Dashboard() {
 
                         <TabsContent value="overview">
                             <DashboardOverview />
+                        </TabsContent>
+
+                        <TabsContent value="secops">
+                            <DashboardSecOps />
                         </TabsContent>
                     </div>
                 </Tabs>

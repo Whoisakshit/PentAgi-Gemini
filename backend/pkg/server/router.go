@@ -197,6 +197,7 @@ func NewRouter(
 	screenshotService := services.NewScreenshotService(orm, cfg.DataDir)
 	promptService := services.NewPromptService(orm)
 	analyticsService := services.NewAnalyticsService(orm)
+	assessmentService := services.NewAssessmentService(orm, cfg.DataDir)
 	tokenService := services.NewTokenService(orm, cfg.CookieSigningSalt, tokenCache, subscriptions)
 	knowledgeService := services.NewKnowledgeService(orm, knowledgeStore)
 	anonymizerService := services.NewAnonymizerService(textReplacer)
@@ -298,6 +299,7 @@ func NewRouter(
 		setPromptsGroup(privateGroup, promptService)
 		setAnonymizeGroup(privateGroup, anonymizerService)
 		setAnalyticsGroup(privateGroup, analyticsService)
+		setAssessmentGroup(privateGroup, assessmentService)
 	}
 
 	privateUserGroup := api.Group("/")
@@ -445,6 +447,13 @@ func setFlowsGroup(parent *gin.RouterGroup, svc *services.FlowService) {
 		flowsViewGroup.GET("/", svc.GetFlows)
 		flowsViewGroup.GET("/:flowID", svc.GetFlow)
 		flowsViewGroup.GET("/:flowID/graph", svc.GetFlowGraph)
+	}
+}
+
+func setAssessmentGroup(parent *gin.RouterGroup, svc *services.AssessmentService) {
+	assessmentGroup := parent.Group("/flows/:flowID/assessment")
+	{
+		assessmentGroup.GET("/", svc.GetFlowAssessment)
 	}
 }
 

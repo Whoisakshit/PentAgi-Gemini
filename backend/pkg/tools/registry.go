@@ -42,8 +42,10 @@ const (
 	ReportResultToolName       = "report_result"
 	SubtaskListToolName        = "subtask_list"
 	SubtaskPatchToolName       = "subtask_patch"
-	TerminalToolName           = "terminal"
-	FileToolName               = "file"
+	TerminalToolName             = "terminal"
+	FileToolName                 = "file"
+	RecordFindingToolName        = "record_finding"
+	GetAssessmentContextToolName = "get_assessment_context"
 	GetFlowStatusToolName      = "get_flow_status"
 	StopFlowToolName           = "stop_flow"
 	SubmitFlowInputToolName    = "submit_flow_input"
@@ -127,8 +129,10 @@ var toolsTypeMapping = map[string]ToolType{
 	ReportResultToolName:       StoreAgentResultToolType,
 	SubtaskListToolName:        StoreAgentResultToolType,
 	SubtaskPatchToolName:       StoreAgentResultToolType,
-	TerminalToolName:           EnvironmentToolType,
-	FileToolName:               EnvironmentToolType,
+	TerminalToolName:             EnvironmentToolType,
+	FileToolName:                 EnvironmentToolType,
+	RecordFindingToolName:        StoreAgentResultToolType,
+	GetAssessmentContextToolName: SearchVectorDbToolType,
 	GetFlowStatusToolName:      EnvironmentToolType,
 	StopFlowToolName:           EnvironmentToolType,
 	SubmitFlowInputToolName:    EnvironmentToolType,
@@ -428,6 +432,18 @@ var registryDefinitions = map[string]llms.FunctionDefinition{
 			"use " + GetFlowStatusToolName + " first to confirm the flow state before calling this tool. " +
 			"On return, always call " + GetFlowStatusToolName + " with detail='summary' to inspect the final status.",
 		Parameters: reflector.Reflect(&WaitFlowCompletionAction{}),
+	},
+	RecordFindingToolName: {
+		Name: RecordFindingToolName,
+		Description: "Record a structured security finding with severity, validation status, affected target, and evidence summary. " +
+			"Use status='confirmed' only when backed by concrete observed evidence.",
+		Parameters: reflector.Reflect(&RecordFindingAction{}),
+	},
+	GetAssessmentContextToolName: {
+		Name: GetAssessmentContextToolName,
+		Description: "Retrieve compact persistent assessment context (discovered assets, endpoints, and recorded findings) " +
+			"for the current flow without re-running scans.",
+		Parameters: reflector.Reflect(&GetAssessmentContextAction{}),
 	},
 }
 

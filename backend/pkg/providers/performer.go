@@ -521,6 +521,13 @@ func (fp *flowProvider) callWithRetries(
 		if err == nil {
 			break
 		} else {
+			if errors.Is(err, context.Canceled) || ctx.Err() != nil {
+				cancelErr := err
+				if ctx.Err() != nil {
+					cancelErr = ctx.Err()
+				}
+				return nil, fmt.Errorf("context canceled while calling agent chain: %w", cancelErr)
+			}
 			errs = append(errs, err)
 			logger.WithFields(logrus.Fields{
 				"retry_iteration": idx,

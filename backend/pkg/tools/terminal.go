@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -14,8 +15,10 @@ import (
 
 	"pentagi/pkg/database"
 	"pentagi/pkg/docker"
+	"pentagi/pkg/evidence"
 	obs "pentagi/pkg/observability"
 	"pentagi/pkg/observability/langfuse"
+	"pentagi/pkg/scope"
 
 	"github.com/docker/docker/api/types/container"
 	"github.com/sirupsen/logrus"
@@ -131,6 +134,11 @@ func (t *terminal) Handle(ctx context.Context, name string, args json.RawMessage
 			logger.WithError(err).Error("failed to unmarshal terminal action")
 			return "", fmt.Errorf("failed to unmarshal terminal action: %w", err)
 		}
+		if policy := scope.ParsePolicy(os.Getenv("SCOPE_ALLOWED_TARGETS"), os.Getenv("SCOPE_BLOCKED_TARGETS")); policy != nil {
+			if err := policy.CheckCommand(action.Input); err != nil {
+				return t.wrapCommandResult(ctx, args, name, "", err)
+			}
+		}
 		timeout := t.normalizeExecTimeout(time.Duration(action.Timeout) * time.Second)
 		if timeout > 0 {
 			timeout += defaultExtraExecTimeout
@@ -236,7 +244,13 @@ func (t *terminal) ExecCommand(
 		}
 	}
 
-	return t.getExecResult(ctx, createResp.ID, timeout)
+	output, err := t.getExecResult(ctx, createResp.ID, timeout)
+	if err == nil && output != "" {
+		if capErr := evidence.CaptureFromCommandOutput(t.flowID, command, output, evidence.DefaultStore()); capErr != nil {
+			logrus.WithContext(ctx).WithError(capErr).Debug("failed to auto-capture command output into evidence store")
+		}
+	}
+	return output, err
 }
 
 func (t *terminal) getExecResult(ctx context.Context, id string, timeout time.Duration) (string, error) {
