@@ -1,6 +1,7 @@
 package tools
 
 import (
+	"encoding/json"
 	"fmt"
 	"strconv"
 	"strings"
@@ -61,6 +62,57 @@ type SubtaskOperation struct {
 	AfterID     *int64               `json:"after_id,omitempty" jsonschema:"title=Insert after ID" jsonschema_description:"For add/reorder: insert after this subtask ID (null/0 = insert at beginning)"`
 	Title       string               `json:"title,omitempty" jsonschema:"title=New title" jsonschema_description:"Engagement-log plan entry — new subtask title (required for add, optional for modify). Written in the engagement language declared by your system prompt."`
 	Description string               `json:"description,omitempty" jsonschema:"title=New description" jsonschema_description:"Engagement-log plan entry — new subtask description (required for add, optional for modify). Written in the engagement language declared by your system prompt."`
+}
+
+// UnmarshalJSON accepts both the canonical flat SubtaskOperation shape and the
+// nested shape occasionally emitted by smaller models (e.g.
+// {"id": 1, "modify": {"title": "...", "description": "..."}}).
+func (so *SubtaskOperation) UnmarshalJSON(data []byte) error {
+	type plainSubtaskOp SubtaskOperation
+	var plain plainSubtaskOp
+	if err := json.Unmarshal(data, &plain); err != nil {
+		return err
+	}
+
+	var raw map[string]json.RawMessage
+	if err := json.Unmarshal(data, &raw); err == nil {
+		nestedKeys := []SubtaskOperationType{
+			SubtaskOpAdd,
+			SubtaskOpRemove,
+			SubtaskOpModify,
+			SubtaskOpReorder,
+		}
+		for _, key := range nestedKeys {
+			nestedRaw, ok := raw[string(key)]
+			if !ok || len(nestedRaw) == 0 || strings.TrimSpace(string(nestedRaw)) == "null" {
+				continue
+			}
+			if plain.Op == "" {
+				plain.Op = key
+			}
+			// Nested payload may be an object with title/description/id/after_id
+			// (or a boolean like "remove": true).
+			var nested plainSubtaskOp
+			if err := json.Unmarshal(nestedRaw, &nested); err == nil {
+				if plain.ID == nil && nested.ID != nil {
+					plain.ID = nested.ID
+				}
+				if plain.AfterID == nil && nested.AfterID != nil {
+					plain.AfterID = nested.AfterID
+				}
+				if plain.Title == "" && nested.Title != "" {
+					plain.Title = nested.Title
+				}
+				if plain.Description == "" && nested.Description != "" {
+					plain.Description = nested.Description
+				}
+			}
+			break
+		}
+	}
+
+	*so = SubtaskOperation(plain)
+	return nil
 }
 
 type SubtaskInfoPatch struct {

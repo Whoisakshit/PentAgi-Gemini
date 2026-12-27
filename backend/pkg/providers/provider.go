@@ -304,6 +304,18 @@ func (fp *flowProvider) GetTaskTitle(ctx context.Context, input string) (string,
 
 	title, err := fp.Call(ctx, pconfig.OptionsTypeSimple, titleTmpl)
 	if err != nil {
+		// On a transient LLM timeout/error (when the caller has not canceled),
+		// fall back to a truncated single-line input title instead of aborting task creation.
+		if ctx.Err() == nil && provider.IsTransientError(err) {
+			fallback := fallbackTaskTitle(input, 120)
+			logrus.WithContext(ctx).WithError(err).WithField("fallback_title", fallback).
+				Warn("failed to generate task title via LLM; using fallback title")
+			getterEvaluator.End(
+				langfuse.WithEvaluatorStatus("fallback"),
+				langfuse.WithEvaluatorOutput(fallback),
+			)
+			return fallback, nil
+		}
 		return "", wrapErrorEndEvaluatorSpan(ctx, getterEvaluator, "failed to get flow title", err)
 	}
 
@@ -313,6 +325,18 @@ func (fp *flowProvider) GetTaskTitle(ctx context.Context, input string) (string,
 	)
 
 	return title, nil
+}
+
+func fallbackTaskTitle(input string, maxRunes int) string {
+	line := strings.TrimSpace(strings.SplitN(input, "\n", 2)[0])
+	if line == "" {
+		return "Security Task"
+	}
+	runes := []rune(line)
+	if len(runes) > maxRunes {
+		return strings.TrimSpace(string(runes[:maxRunes])) + "..."
+	}
+	return line
 }
 
 func (fp *flowProvider) GenerateSubtasks(ctx context.Context, taskID int64) ([]tools.SubtaskInfo, error) {

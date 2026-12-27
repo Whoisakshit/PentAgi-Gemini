@@ -592,3 +592,95 @@ func TestSearchCodeAction_QuestionsUnmarshal(t *testing.T) {
 		})
 	}
 }
+
+func TestSubtaskOperation_UnmarshalJSON(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name     string
+		input    string
+		wantOp   SubtaskOperationType
+		wantID   int64
+		wantHas  bool
+		wantT    string
+		wantDesc string
+		wantErr  bool
+	}{
+		{
+			name:     "canonical flat modify",
+			input:    `{"op":"modify","id":300,"title":"New","description":"Desc"}`,
+			wantOp:   SubtaskOpModify,
+			wantID:   300,
+			wantHas:  true,
+			wantT:    "New",
+			wantDesc: "Desc",
+		},
+		{
+			name:     "nested modify without op",
+			input:    `{"id":300,"modify":{"title":"Targeted","description":"Run check"}}`,
+			wantOp:   SubtaskOpModify,
+			wantID:   300,
+			wantHas:  true,
+			wantT:    "Targeted",
+			wantDesc: "Run check",
+		},
+		{
+			name:     "nested modify with op",
+			input:    `{"op":"modify","id":304,"modify":{"title":"Analysis","description":"Check auth"}}`,
+			wantOp:   SubtaskOpModify,
+			wantID:   304,
+			wantHas:  true,
+			wantT:    "Analysis",
+			wantDesc: "Check auth",
+		},
+		{
+			name:    "nested remove boolean",
+			input:   `{"id":301,"remove":true}`,
+			wantOp:  SubtaskOpRemove,
+			wantID:  301,
+			wantHas: true,
+		},
+		{
+			name:     "nested add without op",
+			input:    `{"add":{"title":"Extra","description":"Verify headers"}}`,
+			wantOp:   SubtaskOpAdd,
+			wantT:    "Extra",
+			wantDesc: "Verify headers",
+		},
+		{
+			name:    "null nested ignored",
+			input:   `{"id":300,"modify":null}`,
+			wantOp:  "",
+			wantID:  300,
+			wantHas: true,
+			wantErr: true,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			var op SubtaskOperation
+			if err := json.Unmarshal([]byte(tt.input), &op); err != nil {
+				t.Fatalf("unexpected unmarshal error: %v", err)
+			}
+			if op.Op != tt.wantOp {
+				t.Errorf("Op = %q, want %q", op.Op, tt.wantOp)
+			}
+			if tt.wantHas && (op.ID == nil || *op.ID != tt.wantID) {
+				t.Errorf("ID = %v, want %d", op.ID, tt.wantID)
+			}
+			if op.Title != tt.wantT {
+				t.Errorf("Title = %q, want %q", op.Title, tt.wantT)
+			}
+			if op.Description != tt.wantDesc {
+				t.Errorf("Description = %q, want %q", op.Description, tt.wantDesc)
+			}
+			err := (SubtaskPatch{Operations: []SubtaskOperation{op}}).Validate()
+			if (err != nil) != tt.wantErr {
+				t.Errorf("Validate() err = %v, wantErr %v", err, tt.wantErr)
+			}
+		})
+	}
+}
