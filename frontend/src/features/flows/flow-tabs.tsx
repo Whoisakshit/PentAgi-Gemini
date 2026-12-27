@@ -3,6 +3,7 @@ import { useEffect, useRef } from 'react';
 import { ScrollArea, ScrollBar } from '@/components/ui/scroll-area';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import FlowAgents from '@/features/flows/agents/flow-agents';
+import FlowBrowser from '@/features/flows/browser/flow-browser';
 import FlowDashboard from '@/features/flows/dashboard/flow-dashboard';
 import FlowFiles from '@/features/flows/files/flow-files';
 import FlowAssistantMessages from '@/features/flows/messages/flow-assistant-messages';
@@ -45,6 +46,7 @@ function FlowTabs({ activeTab, onTabChange }: FlowTabsProps) {
                         {!isDesktop && <TabsTrigger value="assistant">Assistant</TabsTrigger>}
                         {!isDesktop && <TabsTrigger value="dashboard">Dashboard</TabsTrigger>}
                         <TabsTrigger value="terminal">Terminal</TabsTrigger>
+                        <TabsTrigger value="browser">Browser</TabsTrigger>
                         <TabsTrigger value="tasks">Tasks</TabsTrigger>
                         <TabsTrigger value="agents">Agents</TabsTrigger>
                         <TabsTrigger value="tools">Searches</TabsTrigger>
@@ -88,6 +90,13 @@ function FlowTabs({ activeTab, onTabChange }: FlowTabsProps) {
                 value="terminal"
             >
                 <FlowTerminal />
+            </TabsContent>
+
+            <TabsContent
+                className="mt-1 flex-1 overflow-auto"
+                value="browser"
+            >
+                <FlowBrowser />
             </TabsContent>
 
             <TabsContent

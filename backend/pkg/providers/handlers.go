@@ -14,6 +14,7 @@ import (
 	obs "pentagi/pkg/observability"
 	"pentagi/pkg/observability/langfuse"
 	"pentagi/pkg/providers/pconfig"
+	"pentagi/pkg/providers/provider"
 	"pentagi/pkg/schema"
 	"pentagi/pkg/templates"
 	"pentagi/pkg/tools"
@@ -872,6 +873,12 @@ func (fp *flowProvider) GetSummarizeResultHandler(taskID, subtaskID *int64) tool
 		ctx, span := obs.Observer.NewSpan(ctx, obs.SpanKindInternal, "providers.flowProvider.getSummarizeResultHandler")
 		defer span.End()
 
+		// Skip the LLM summarizer for small outputs to save free-tier RPM/tokens
+		// and avoid unnecessary latency/timeouts.
+		if len(result) <= 6*1024 {
+			return database.SanitizeUTF8(result), nil
+		}
+
 		// Return cached summary for identical input without calling the LLM.
 		cacheKey := sha256.Sum256([]byte(result))
 		if fp.summarizerCache != nil {
@@ -902,19 +909,34 @@ func (fp *flowProvider) GetSummarizeResultHandler(taskID, subtaskID *int64) tool
 			return "", wrapErrorEndAgentSpan(ctx, summarizerAgent, "failed to get summarizer template", err)
 		}
 
-		// TODO: here need to summarize result by chunks in iterations
-		if len(result) > 2*msgSummarizerLimit {
-			result = database.SanitizeUTF8(
-				result[:msgSummarizerLimit] +
+		// Cap input size sent to the LLM summarizer (12 KB head + 12 KB tail)
+		// to keep prompts fast and reduce header-timeout stalls on lite/free-tier models.
+		llmInput := result
+		maxSide := min(msgSummarizerLimit, 12*1024)
+		if len(llmInput) > 2*maxSide {
+			llmInput = database.SanitizeUTF8(
+				llmInput[:maxSide] +
 					"\n\n{TRUNCATED}...\n\n" +
-					result[len(result)-msgSummarizerLimit:],
+					llmInput[len(llmInput)-maxSide:],
 			)
 		}
 
 		opt := pconfig.OptionsTypeSimple
 		msgChainType := database.MsgchainTypeSummarizer
-		summary, err := fp.performSimpleChain(ctx, taskID, subtaskID, opt, msgChainType, systemSummarizerTmpl, result)
+		summary, err := fp.performSimpleChain(ctx, taskID, subtaskID, opt, msgChainType, systemSummarizerTmpl, llmInput)
 		if err != nil {
+			// Never kill a tool call or crash the refiner/flow into `waiting` just
+			// because the optional LLM summarizer timed out or hit a transient error.
+			if ctx.Err() == nil && provider.IsTransientError(err) {
+				fallback := localFallbackSummary(result, 4*1024)
+				logrus.WithContext(ctx).WithError(err).Warn("summarizer LLM call failed transiently; using local truncated summary")
+				summarizerAgent.End(
+					langfuse.WithAgentStatus("fallback"),
+					langfuse.WithAgentOutput(fallback),
+					langfuse.WithAgentLevel(langfuse.ObservationLevelWarning),
+				)
+				return fallback, nil
+			}
 			return "", wrapErrorEndAgentSpan(ctx, summarizerAgent, "failed to get summary", err)
 		}
 
@@ -931,6 +953,18 @@ func (fp *flowProvider) GetSummarizeResultHandler(taskID, subtaskID *int64) tool
 
 		return summary, nil
 	}
+}
+
+func localFallbackSummary(result string, maxSide int) string {
+	clean := database.SanitizeUTF8(result)
+	if len(clean) <= 2*maxSide {
+		return clean
+	}
+	return database.SanitizeUTF8(
+		clean[:maxSide] +
+			"\n\n{TRUNCATED - summarized locally after LLM timeout}...\n\n" +
+			clean[len(clean)-maxSide:],
+	)
 }
 
 func (fp *flowProvider) fixToolCallArgs(

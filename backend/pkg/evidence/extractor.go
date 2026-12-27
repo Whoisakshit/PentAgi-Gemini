@@ -20,6 +20,9 @@ var (
 	authDiffRe       = regexp.MustCompile(`^\[(UNAUTH_ACCESS|IDOR_CANDIDATE)\]\s+(\S+)\s+\|\s+(.*)$`)
 	webProbeRe       = regexp.MustCompile(`^\[(CORS_MISCONFIG|GRAPHQL_EXPOSED|RACE_CANDIDATE)\]\s+(\S+)\s+\|\s+(.*)$`)
 	techHitRe        = regexp.MustCompile(`^\[TECH_HIT\]\s+(\S+)\s+\((\d+)\)`)
+	tlsIssueRe       = regexp.MustCompile(`^\[TLS_ISSUE\]\s+(\S+)\s+\|\s+(.*)$`)
+	trufflehogRe     = regexp.MustCompile(`^\[TRUFFLEHOG\]\s+([^|]+)\|\s+(.*)$`)
+	niktoFindingRe   = regexp.MustCompile(`^\+\s+(/(?:\S*)|OSVDB-\d+.*|Server:.*|Uncommon header.*|Cookie.*|X-Frame-Options.*|Retrieved.*)`)
 	naabuLineRe      = regexp.MustCompile(`^([a-zA-Z0-9.-]+):(\d{1,5})$`)
 )
 
@@ -368,6 +371,104 @@ func ParseWebProbesText(output string, now time.Time) []Finding {
 }
 
 // ParseTechHitEndpoints extracts live endpoints discovered by `tech-fuzz` or `web-recon`.
+// ParseTLSIssuesText extracts TLS issues emitted by `web-tls-check`.
+func ParseTLSIssuesText(output string, now time.Time) []Finding {
+	var findings []Finding
+	for _, rawLine := range strings.Split(output, "\n") {
+		line := stripANSI(strings.TrimSpace(rawLine))
+		m := tlsIssueRe.FindStringSubmatch(line)
+		if len(m) != 3 {
+			continue
+		}
+		target := m[1]
+		detail := strings.TrimSpace(m[2])
+		sev := SeverityLow
+		upper := strings.ToUpper(detail)
+		switch {
+		case strings.Contains(upper, "CRITICAL") || strings.Contains(upper, "EXPIRED"):
+			sev = SeverityHigh
+		case strings.Contains(upper, "HIGH") || strings.Contains(upper, "VULNERABLE"):
+			sev = SeverityMedium
+		}
+		findings = append(findings, Finding{
+			ID:             fmt.Sprintf("tls-%d", len(findings)+1),
+			Title:          "TLS Configuration Issue",
+			Severity:       sev,
+			Status:         StatusNeedsReview,
+			AffectedTarget: target,
+			Description:    detail,
+			Evidence: []EvidenceItem{{
+				Type:      "scanner_output",
+				Source:    "testssl.sh",
+				Summary:   detail,
+				Timestamp: now,
+			}},
+			CreatedAt: now,
+		})
+	}
+	return findings
+}
+
+// ParseTrufflehogText extracts verified secret hits emitted by `web-api-audit`.
+func ParseTrufflehogText(output string, now time.Time) []Finding {
+	var findings []Finding
+	for _, rawLine := range strings.Split(output, "\n") {
+		line := stripANSI(strings.TrimSpace(rawLine))
+		m := trufflehogRe.FindStringSubmatch(line)
+		if len(m) != 3 {
+			continue
+		}
+		detector := strings.TrimSpace(m[1])
+		source := strings.TrimSpace(m[2])
+		findings = append(findings, Finding{
+			ID:             fmt.Sprintf("secret-%d", len(findings)+1),
+			Title:          fmt.Sprintf("Verified Secret (%s)", detector),
+			Severity:       SeverityHigh,
+			Status:         StatusNeedsReview,
+			AffectedTarget: source,
+			Description:    fmt.Sprintf("TruffleHog detected a verified %s credential in %s", detector, source),
+			Evidence: []EvidenceItem{{
+				Type:      "scanner_output",
+				Source:    "trufflehog",
+				Summary:   line,
+				Timestamp: now,
+			}},
+			CreatedAt: now,
+		})
+	}
+	return findings
+}
+
+// ParseNiktoText extracts notable web-server checks from nikto output.
+func ParseNiktoText(output, command string, now time.Time) []Finding {
+	if !strings.Contains(strings.ToLower(command), "nikto") && !strings.Contains(strings.ToLower(command), "web-tls-check") {
+		return nil
+	}
+	var findings []Finding
+	for _, rawLine := range strings.Split(output, "\n") {
+		line := stripANSI(strings.TrimSpace(rawLine))
+		if !niktoFindingRe.MatchString(line) || len(findings) >= 15 {
+			continue
+		}
+		findings = append(findings, Finding{
+			ID:             fmt.Sprintf("nikto-%d", len(findings)+1),
+			Title:          "Nikto Finding",
+			Severity:       SeverityInfo,
+			Status:         StatusNeedsReview,
+			AffectedTarget: strings.TrimSpace(command),
+			Description:    strings.TrimPrefix(line, "+ "),
+			Evidence: []EvidenceItem{{
+				Type:      "scanner_output",
+				Source:    "nikto",
+				Summary:   line,
+				Timestamp: now,
+			}},
+			CreatedAt: now,
+		})
+	}
+	return findings
+}
+
 func ParseTechHitEndpoints(output string) []string {
 	var endpoints []string
 	for _, rawLine := range strings.Split(output, "\n") {
@@ -435,6 +536,9 @@ func CaptureFromCommandOutput(flowID int64, command, output string, store *Store
 	newFindings = append(newFindings, ParseDalfoxText(output, now)...)
 	newFindings = append(newFindings, ParseAuthDiffText(output, now)...)
 	newFindings = append(newFindings, ParseWebProbesText(output, now)...)
+	newFindings = append(newFindings, ParseTLSIssuesText(output, now)...)
+	newFindings = append(newFindings, ParseTrufflehogText(output, now)...)
+	newFindings = append(newFindings, ParseNiktoText(output, command, now)...)
 	if len(newAssets) == 0 && len(newEndpoints) == 0 && len(newFindings) == 0 {
 		return nil
 	}

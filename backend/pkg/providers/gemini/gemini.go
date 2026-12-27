@@ -137,9 +137,19 @@ func New(
 		return nil, fmt.Errorf("failed to parse Gemini server URL: %w", err)
 	}
 
+	// Clone default transport with bounded header/idle timeouts so stalled or
+	// half-open HTTP connections in Docker fail fast instead of hanging 60s+.
+	baseTransport := http.DefaultTransport
+	if dt, ok := http.DefaultTransport.(*http.Transport); ok {
+		cloned := dt.Clone()
+		cloned.ResponseHeaderTimeout = 30 * time.Second
+		cloned.IdleConnTimeout = 30 * time.Second
+		baseTransport = cloned
+	}
+
 	// always use custom transport to ensure API key injection and URL rewriting
 	customTransport := &httputil.ApiKeyTransport{
-		Transport: http.DefaultTransport,
+		Transport: baseTransport,
 		APIKey:    cfg.GeminiAPIKey,
 		BaseURL:   cfg.GeminiServerURL,
 		ProxyURL:  cfg.ProxyURL,

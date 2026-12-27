@@ -15,6 +15,7 @@ import (
 	"pentagi/pkg/csum"
 	"pentagi/pkg/database"
 	"pentagi/pkg/docker"
+	"pentagi/pkg/evidence"
 	obs "pentagi/pkg/observability"
 	"pentagi/pkg/observability/langfuse"
 	"pentagi/pkg/providers/pconfig"
@@ -762,15 +763,25 @@ func (fp *flowProvider) prepareExecutionContext(ctx context.Context, taskID, sub
 }
 
 func (fp *flowProvider) getExecutionContext(ctx context.Context, taskID, subtaskID *int64) (string, error) {
+	var (
+		execCtx string
+		err     error
+	)
 	if taskID != nil && subtaskID != nil {
-		return fp.getExecutionContextBySubtask(ctx, *taskID, *subtaskID)
+		execCtx, err = fp.getExecutionContextBySubtask(ctx, *taskID, *subtaskID)
+	} else if taskID != nil {
+		execCtx, err = fp.getExecutionContextByTask(ctx, *taskID)
+	} else {
+		execCtx, err = fp.getExecutionContextByFlow(ctx)
+	}
+	if err != nil {
+		return "", err
 	}
 
-	if taskID != nil {
-		return fp.getExecutionContextByTask(ctx, *taskID)
+	if lessons := evidence.FormatRelevantLessons(execCtx, 5, evidence.DefaultStore()); lessons != "" {
+		execCtx += lessons
 	}
-
-	return fp.getExecutionContextByFlow(ctx)
+	return execCtx, nil
 }
 
 func (fp *flowProvider) getExecutionContextBySubtask(ctx context.Context, taskID, subtaskID int64) (string, error) {

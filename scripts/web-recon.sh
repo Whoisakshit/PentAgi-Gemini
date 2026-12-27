@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Compound web reconnaissance, JS/secret mining, and vulnerability triage pipeline for PentAGI.
-# Runs wafw00f, httpx (-jsonl), katana + JS endpoint/gitleaks mining, and nuclei in one pass
+# Runs wafw00f, httpx (-json), katana + JS endpoint/gitleaks mining, and nuclei in one pass
 # so agents spend 1 LLM turn instead of 6+, while emitting outputs auto-parsed by pkg/evidence.
 set -uo pipefail
 
@@ -23,9 +23,9 @@ else
     echo "wafw00f not installed"
 fi
 
-echo "=== [2/6] HTTP Probe (httpx -jsonl) ==="
+echo "=== [2/6] HTTP Probe (httpx -json) ==="
 if command -v httpx >/dev/null 2>&1; then
-    printf '%s\n' "$TARGET" | httpx -silent -jsonl -title -tech-detect -status-code -web-server -timeout 10 | tee "$WORKDIR/httpx.jsonl"
+    printf '%s\n' "$TARGET" | httpx -silent -json -title -tech-detect -status-code -web-server -timeout 10 | tee "$WORKDIR/httpx.jsonl"
 else
     echo "httpx not installed"
 fi

@@ -1,0 +1,27 @@
+# Minimal, lightweight SearXNG configuration for Vulnix local web search.
+# JSON format is required by PentAGI's built-in searxng tool.
+use_default_settings: true
+
+server:
+  secret_key: "vulnix-local-searxng-internal-key"
+  limiter: false
+  image_proxy: false
+
+search:
+  safe_search: 0
+  autocomplete: ""
+  formats:
+    - html
+    - json
+
+engines:
+  - name: duckduckgo
+    disabled: false
+  - name: brave
+    disabled: false
+  - name: wikipedia
+    disabled: false
+  - name: github
+    disabled: false
+  - name: stackoverflow
+    disabled: false

@@ -245,10 +245,14 @@ func (t *terminal) ExecCommand(
 	}
 
 	output, err := t.getExecResult(ctx, createResp.ID, timeout)
+	store := evidence.DefaultStore()
 	if err == nil && output != "" {
-		if capErr := evidence.CaptureFromCommandOutput(t.flowID, command, output, evidence.DefaultStore()); capErr != nil {
+		if capErr := evidence.CaptureFromCommandOutput(t.flowID, command, output, store); capErr != nil {
 			logrus.WithContext(ctx).WithError(capErr).Debug("failed to auto-capture command output into evidence store")
 		}
+	}
+	if lessonErr := evidence.CaptureLessonFromCommand(t.flowID, command, output, err, store); lessonErr != nil {
+		logrus.WithContext(ctx).WithError(lessonErr).Debug("failed to auto-capture lesson learned")
 	}
 	return output, err
 }

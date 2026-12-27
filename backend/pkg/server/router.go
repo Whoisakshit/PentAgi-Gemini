@@ -198,6 +198,7 @@ func NewRouter(
 	promptService := services.NewPromptService(orm)
 	analyticsService := services.NewAnalyticsService(orm)
 	assessmentService := services.NewAssessmentService(orm, cfg.DataDir)
+	browserService := services.NewBrowserService(orm, dockerClient)
 	tokenService := services.NewTokenService(orm, cfg.CookieSigningSalt, tokenCache, subscriptions)
 	knowledgeService := services.NewKnowledgeService(orm, knowledgeStore)
 	anonymizerService := services.NewAnonymizerService(textReplacer)
@@ -300,6 +301,7 @@ func NewRouter(
 		setAnonymizeGroup(privateGroup, anonymizerService)
 		setAnalyticsGroup(privateGroup, analyticsService)
 		setAssessmentGroup(privateGroup, assessmentService)
+		setBrowserGroup(privateGroup, browserService)
 	}
 
 	privateUserGroup := api.Group("/")
@@ -454,6 +456,17 @@ func setAssessmentGroup(parent *gin.RouterGroup, svc *services.AssessmentService
 	assessmentGroup := parent.Group("/flows/:flowID/assessment")
 	{
 		assessmentGroup.GET("/", svc.GetFlowAssessment)
+	}
+}
+
+func setBrowserGroup(parent *gin.RouterGroup, svc *services.BrowserService) {
+	browserGroup := parent.Group("/flows/:flowID/browser")
+	{
+		browserGroup.GET("/status", svc.GetBrowserStatus)
+		browserGroup.POST("/start", svc.StartBrowser)
+		browserGroup.POST("/open", svc.OpenBrowserURL)
+		browserGroup.POST("/stop", svc.StopBrowser)
+		browserGroup.Any("/view/*path", svc.ProxyBrowserView)
 	}
 }
 

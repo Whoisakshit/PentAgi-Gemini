@@ -488,25 +488,31 @@ func (fp *flowProvider) RefineSubtasks(ctx context.Context, taskID int64) ([]too
 		summarizerHandler := fp.GetSummarizeResultHandler(&taskID, nil)
 		executionState, err := fp.getTaskPrimaryAgentChainSummary(ctx, taskID, summarizerHandler)
 		if err != nil {
-			return nil, wrapErrorEndEvaluatorSpan(ctx, refinerEvaluator, "failed to prepare execution state", err)
-		}
-
-		refinerContext["user"]["ExecutionState"] = executionState
-		refinerTmpl, err = fp.prompter.RenderTemplate(templates.PromptTypeSubtasksRefiner, refinerContext["user"])
-		if err != nil {
-			return nil, wrapErrorEndEvaluatorSpan(ctx, refinerEvaluator, "failed to get task subtasks refiner template (2)", err)
+			if ctx.Err() != nil {
+				return nil, wrapErrorEndEvaluatorSpan(ctx, refinerEvaluator, "failed to prepare execution state", err)
+			}
+			logger.WithError(err).Warn("failed to prepare execution state; continuing refiner without it")
+		} else {
+			refinerContext["user"]["ExecutionState"] = executionState
+			refinerTmpl, err = fp.prompter.RenderTemplate(templates.PromptTypeSubtasksRefiner, refinerContext["user"])
+			if err != nil {
+				return nil, wrapErrorEndEvaluatorSpan(ctx, refinerEvaluator, "failed to get task subtasks refiner template (2)", err)
+			}
 		}
 
 		if len(refinerTmpl) < msgRefinerSizeLimit {
 			msgLogsSummary, err := fp.getTaskMsgLogsSummary(ctx, taskID, summarizerHandler)
 			if err != nil {
-				return nil, wrapErrorEndEvaluatorSpan(ctx, refinerEvaluator, "failed to get task msg logs summary", err)
-			}
-
-			refinerContext["user"]["ExecutionLogs"] = msgLogsSummary
-			refinerTmpl, err = fp.prompter.RenderTemplate(templates.PromptTypeSubtasksRefiner, refinerContext["user"])
-			if err != nil {
-				return nil, wrapErrorEndEvaluatorSpan(ctx, refinerEvaluator, "failed to get task subtasks refiner template (3)", err)
+				if ctx.Err() != nil {
+					return nil, wrapErrorEndEvaluatorSpan(ctx, refinerEvaluator, "failed to get task msg logs summary", err)
+				}
+				logger.WithError(err).Warn("failed to get task msg logs summary; continuing refiner without it")
+			} else {
+				refinerContext["user"]["ExecutionLogs"] = msgLogsSummary
+				refinerTmpl, err = fp.prompter.RenderTemplate(templates.PromptTypeSubtasksRefiner, refinerContext["user"])
+				if err != nil {
+					return nil, wrapErrorEndEvaluatorSpan(ctx, refinerEvaluator, "failed to get task subtasks refiner template (3)", err)
+				}
 			}
 		}
 	}

@@ -1,0 +1,180 @@
+#!/usr/bin/env bash
+# On-demand, low-RAM Live Browser supervisor for PentAGI worker containers.
+# Zero idle CPU/RAM: only runs when started from the UI Browser tab or agent.
+# Usage:
+#   browser-ui start [url]
+#   browser-ui open <url>
+#   browser-ui stop
+#   browser-ui status
+set -uo pipefail
+
+DISPLAY_NUM=":99"
+VNC_PORT="5900"
+NOVNC_PORT="6080"
+CDP_PORT="9222"
+STATE_DIR="/tmp/browser-ui"
+PROFILE_DIR="/tmp/browser-ui/chrome-profile"
+NOVNC_WEB="/usr/share/novnc"
+mkdir -p "$STATE_DIR" "$PROFILE_DIR"
+
+CHROME_BIN=""
+find_chrome() {
+    if [ -x "${PLAYWRIGHT_BROWSERS_PATH:-/opt/ms-playwright}" ] || [ -d "${PLAYWRIGHT_BROWSERS_PATH:-/opt/ms-playwright}" ]; then
+        CHROME_BIN="$(find "${PLAYWRIGHT_BROWSERS_PATH:-/opt/ms-playwright}" -type f \( -name chrome -o -name headless_shell \) 2>/dev/null | grep -E '/chrome$' | head -n 1 || true)"
+    fi
+    if [ -z "$CHROME_BIN" ]; then
+        for cand in chromium chromium-browser google-chrome; do
+            if command -v "$cand" >/dev/null 2>&1; then
+                CHROME_BIN="$(command -v "$cand")"
+                break
+            fi
+        done
+    fi
+}
+
+is_running() {
+    local pidfile="$STATE_DIR/$1.pid"
+    if [ -f "$pidfile" ]; then
+        local pid
+        pid="$(cat "$pidfile" 2>/dev/null || true)"
+        if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
+            return 0
+        fi
+    fi
+    return 1
+}
+
+stop_proc() {
+    local name="$1"
+    local pidfile="$STATE_DIR/$name.pid"
+    if [ -f "$pidfile" ]; then
+        local pid
+        pid="$(cat "$pidfile" 2>/dev/null || true)"
+        if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
+            kill "$pid" 2>/dev/null || true
+            sleep 0.3
+            kill -9 "$pid" 2>/dev/null || true
+        fi
+        rm -f "$pidfile"
+    fi
+}
+
+start_all() {
+    local url="${1:-about:blank}"
+    export DISPLAY="$DISPLAY_NUM"
+
+    if ! is_running xvfb; then
+        rm -f "/tmp/.X99-lock" "/tmp/.X11-unix/X99" 2>/dev/null || true
+        nohup Xvfb "$DISPLAY_NUM" -screen 0 1280x720x16 -nolisten tcp -ac >/tmp/browser-ui/xvfb.log 2>&1 &
+        echo $! >"$STATE_DIR/xvfb.pid"
+        sleep 0.8
+    fi
+
+    if ! is_running fluxbox && command -v fluxbox >/dev/null 2>&1; then
+        nohup fluxbox >/tmp/browser-ui/fluxbox.log 2>&1 &
+        echo $! >"$STATE_DIR/fluxbox.pid"
+        sleep 0.3
+    fi
+
+    if ! is_running x11vnc; then
+        nohup x11vnc -display "$DISPLAY_NUM" -forever -shared -nopw -localhost -rfbport "$VNC_PORT" -quiet -wait 30 -defer 30 >/tmp/browser-ui/x11vnc.log 2>&1 &
+        echo $! >"$STATE_DIR/x11vnc.pid"
+        sleep 0.4
+    fi
+
+    if ! is_running websockify; then
+        nohup websockify --web="$NOVNC_WEB" "0.0.0.0:$NOVNC_PORT" "127.0.0.1:$VNC_PORT" >/tmp/browser-ui/websockify.log 2>&1 &
+        echo $! >"$STATE_DIR/websockify.pid"
+        sleep 0.4
+    fi
+
+    find_chrome
+    if ! is_running chrome && [ -n "$CHROME_BIN" ]; then
+        nohup "$CHROME_BIN" \
+            --no-sandbox \
+            --disable-setuid-sandbox \
+            --disable-dev-shm-usage \
+            --disable-gpu \
+            --disable-extensions \
+            --disable-background-networking \
+            --disable-default-apps \
+            --disable-sync \
+            --disable-translate \
+            --no-first-run \
+            --mute-audio \
+            --ignore-certificate-errors \
+            --renderer-process-limit=2 \
+            --js-flags="--max-old-space-size=512" \
+            --window-size=1280,720 \
+            --window-position=0,0 \
+            --user-data-dir="$PROFILE_DIR" \
+            --remote-debugging-address=127.0.0.1 \
+            --remote-debugging-port="$CDP_PORT" \
+            "$url" >/tmp/browser-ui/chrome.log 2>&1 &
+        echo $! >"$STATE_DIR/chrome.pid"
+        sleep 1.0
+    elif [ "$url" != "about:blank" ]; then
+        open_url "$url"
+    fi
+
+    print_status
+}
+
+open_url() {
+    local url="$1"
+    if [ -z "$url" ]; then
+        echo "URL required" >&2
+        exit 2
+    fi
+    if ! is_running chrome; then
+        start_all "$url"
+        return
+    fi
+    python3 - "$url" "$CDP_PORT" <<'PY' >/dev/null 2>&1 || true
+import json, sys, urllib.request, urllib.parse
+url, port = sys.argv[1], sys.argv[2]
+req = urllib.request.Request(f"http://127.0.0.1:{port}/json/list")
+tabs = json.loads(urllib.request.urlopen(req, timeout=3).read().decode())
+if tabs and "id" in tabs[0]:
+    # Try Playwright CDP if available for clean navigation in existing tab
+    from playwright.sync_api import sync_playwright
+    with sync_playwright() as p:
+        b = p.chromium.connect_over_cdp(f"http://127.0.0.1:{port}")
+        ctx = b.contexts[0] if b.contexts else b.new_context(ignore_https_errors=True)
+        page = ctx.pages[0] if ctx.pages else ctx.new_page()
+        page.goto(url, wait_until="domcontentloaded", timeout=20000)
+else:
+    urllib.request.urlopen(f"http://127.0.0.1:{port}/json/new?{urllib.parse.quote(url, safe='')}", timeout=3)
+PY
+    print_status
+}
+
+stop_all() {
+    stop_proc chrome
+    stop_proc websockify
+    stop_proc x11vnc
+    stop_proc fluxbox
+    stop_proc xvfb
+    pkill -9 -f "chrome-profile" 2>/dev/null || true
+    rm -f "/tmp/.X99-lock" "/tmp/.X11-unix/X99" 2>/dev/null || true
+    print_status
+}
+
+print_status() {
+    local novnc=false cdp=false chrome=false
+    is_running websockify && novnc=true
+    is_running chrome && chrome=true
+    if curl -fsS --max-time 1 "http://127.0.0.1:$CDP_PORT/json/version" >/dev/null 2>&1; then
+        cdp=true
+    fi
+    printf '{"running":%s,"chrome":%s,"cdp_ready":%s,"novnc_port":%s,"cdp_port":%s}\n' \
+        "$novnc" "$chrome" "$cdp" "$NOVNC_PORT" "$CDP_PORT"
+}
+
+case "${1:-status}" in
+    start)  start_all "${2:-about:blank}" ;;
+    open)   open_url "${2:-}" ;;
+    stop)   stop_all ;;
+    status) print_status ;;
+    *)      echo "Usage: browser-ui {start [url]|open <url>|stop|status}" >&2; exit 2 ;;
+esac

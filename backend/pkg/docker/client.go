@@ -267,6 +267,27 @@ func (dc *dockerClient) RunContainer(
 		MaximumRetryCount: 5,
 	}
 
+	// Enable init (tini) so orphaned browser/scanner subprocesses are reaped cleanly
+	// instead of accumulating as CPU-burning zombies.
+	if hostConfig.Init == nil {
+		initEnabled := true
+		hostConfig.Init = &initEnabled
+	}
+
+	// Provide enough /dev/shm for headless Chromium/Playwright stability.
+	if hostConfig.ShmSize == 0 {
+		hostConfig.ShmSize = 512 * 1024 * 1024 // 512 MiB
+	}
+
+	// Apply safe default CPU/memory caps so runaway browsers or fuzzers cannot
+	// freeze the host machine.
+	if hostConfig.Memory == 0 {
+		hostConfig.Memory = 2 * 1024 * 1024 * 1024 // 2 GiB
+	}
+	if hostConfig.NanoCPUs == 0 {
+		hostConfig.NanoCPUs = 2 * 1_000_000_000 // 2 vCPUs
+	}
+
 	if hostDir == "" {
 		volumeName, err := dc.client.VolumeCreate(ctx, volume.CreateOptions{
 			Name:   fmt.Sprintf("%s-data", containerName),

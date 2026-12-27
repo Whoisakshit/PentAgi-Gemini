@@ -305,7 +305,12 @@ func newGoogleAI(cfg *config.Config, httpClient *http.Client) (embeddings.Embedd
 	// EmbeddingURL is not supported for googleai
 	model, provider := cfg.EmbeddingModel, "googleai"
 	if model == "" {
-		model = "embedding-001"
+		model = "gemini-embedding-001"
+	}
+
+	apiKey := cfg.EmbeddingKey
+	if apiKey == "" {
+		apiKey = cfg.GeminiAPIKey
 	}
 
 	var opts []googleai.Option
@@ -313,12 +318,10 @@ func newGoogleAI(cfg *config.Config, httpClient *http.Client) (embeddings.Embedd
 		"strip_new_lines": cfg.EmbeddingStripNewLines,
 		"batch_size":      cfg.EmbeddingBatchSize,
 	}
-	if cfg.EmbeddingKey != "" {
-		opts = append(opts, googleai.WithAPIKey(cfg.EmbeddingKey))
+	if apiKey != "" {
+		opts = append(opts, googleai.WithAPIKey(apiKey))
 	}
-	if cfg.EmbeddingModel != "" {
-		opts = append(opts, googleai.WithDefaultEmbeddingModel(cfg.EmbeddingModel))
-	}
+	opts = append(opts, googleai.WithDefaultEmbeddingModel(model))
 	if httpClient != nil {
 		opts = append(opts, googleai.WithHTTPClient(httpClient))
 	}
