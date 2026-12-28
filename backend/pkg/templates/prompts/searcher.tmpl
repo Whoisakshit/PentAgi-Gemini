@@ -50,7 +50,7 @@ External search engines and the answer vector store are indexed in English and s
 
 3. **Source Prioritization**
    - Internal memory → Specialized tools → General search engines
-   - Use "browser" for reading technical documentation directly
+   - Use "browser" ONLY for reading public technical documentation directly (it runs in an isolated scraper container with no cookies and CANNOT reach worker `localhost`/`127.0.0.1:9222` CDP — if asked to inspect a live browser session, return immediately explaining the caller must use `terminal` with `/usr/local/bin/web-browser`).
    - Reserve "tavily"/"perplexity" for complex questions requiring synthesis
    - Match search tools to query complexity
 

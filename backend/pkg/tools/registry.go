@@ -213,7 +213,7 @@ var registryDefinitions = map[string]llms.FunctionDefinition{
 	},
 	BrowserToolName: {
 		Name:        BrowserToolName,
-		Description: "Opens a browser to look for additional information from the web site",
+		Description: "Fetches a public web page via the isolated scraper container (no login cookies; CANNOT access worker localhost or CDP 127.0.0.1:9222). For the Live Browser tab, CDP, cookies, or authenticated pages, run /usr/local/bin/web-browser inside the terminal tool.",
 		Parameters:  reflector.Reflect(&Browser{}),
 	},
 	GoogleToolName: {

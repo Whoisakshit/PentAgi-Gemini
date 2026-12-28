@@ -124,9 +124,15 @@ func (s *searxng) search(ctx context.Context, query string, maxResults int) (str
 	params := url.Values{}
 	params.Add("q", query)
 	params.Add("format", "json")
-	params.Add("language", s.language())
-	params.Add("categories", s.categories())
-	params.Add("safesearch", s.safeSearch())
+	if lang := strings.TrimSpace(s.language()); lang != "" {
+		params.Add("language", lang)
+	}
+	if categories := strings.TrimSpace(s.categories()); categories != "" {
+		params.Add("categories", categories)
+	}
+	if safeSearch := strings.TrimSpace(s.safeSearch()); safeSearch != "" {
+		params.Add("safesearch", safeSearch)
+	}
 
 	if timeRange := s.timeRange(); timeRange != "" {
 		params.Add("time_range", timeRange)
