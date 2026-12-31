@@ -466,8 +466,10 @@ func setBrowserGroup(parent *gin.RouterGroup, svc *services.BrowserService) {
 		browserGroup.GET("/status", svc.GetBrowserStatus)
 		browserGroup.POST("/start", svc.StartBrowser)
 		browserGroup.POST("/open", svc.OpenBrowserURL)
+		browserGroup.POST("/type", svc.TypeBrowserText)
 		browserGroup.POST("/stop", svc.StopBrowser)
 		browserGroup.Any("/view/*path", svc.ProxyBrowserView)
+		browserGroup.Any("/view-b/*path", svc.ProxyBrowserViewB)
 	}
 }
 

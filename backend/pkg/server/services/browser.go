@@ -29,12 +29,14 @@ import (
 )
 
 const (
-	browserNoVNCPort   = 6080
+	browserNoVNCPortA  = 6080
+	browserNoVNCPortB  = 6081
 	defaultBrowserNet  = "pentagi-network"
 	isolatedBrowserNet = "vulnix-browser-net"
 )
 
 type browserStatusPayload struct {
+	Profile       string `json:"profile"`
 	Running       bool   `json:"running"`
 	VNC           bool   `json:"vnc"`
 	Chrome        bool   `json:"chrome"`
@@ -47,6 +49,19 @@ type browserStatusPayload struct {
 
 type browserStartRequest struct {
 	URL string `json:"url"`
+}
+
+type browserTypeRequest struct {
+	Text string `json:"text"`
+}
+
+func normalizeBrowserProfile(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "b", "2":
+		return "b"
+	default:
+		return "a"
+	}
 }
 
 // BrowserService manages the on-demand Xvfb/noVNC/Chromium Live Browser inside
@@ -143,11 +158,19 @@ func (s *BrowserService) execBrowserUI(ctx context.Context, containerName string
 	return stderr.Bytes(), nil
 }
 
-func parseBrowserStatusJSON(raw []byte, flowID uint64, containerName string) browserStatusPayload {
+func parseBrowserStatusJSON(raw []byte, flowID uint64, containerName, profile string) browserStatusPayload {
+	profile = normalizeBrowserProfile(profile)
+	viewSeg := "view"
+	defaultCDP := 9222
+	if profile == "b" {
+		viewSeg = "view-b"
+		defaultCDP = 9223
+	}
 	payload := browserStatusPayload{
+		Profile:       profile,
 		ContainerName: containerName,
-		NoVNCPath:     fmt.Sprintf("/api/v1/flows/%d/browser/view/vnc.html?autoconnect=true&resize=scale&path=api/v1/flows/%d/browser/view/websockify", flowID, flowID),
-		CDPPort:       9222,
+		NoVNCPath:     fmt.Sprintf("/api/v1/flows/%d/browser/%s/vnc.html?autoconnect=true&resize=scale&compression=2&quality=6&path=api/v1/flows/%d/browser/%s/websockify", flowID, viewSeg, flowID, viewSeg),
+		CDPPort:       defaultCDP,
 	}
 
 	text := string(raw)
@@ -155,13 +178,17 @@ func parseBrowserStatusJSON(raw []byte, flowID uint64, containerName string) bro
 	end := strings.LastIndex(text, "}")
 	if start >= 0 && end > start {
 		var parsed struct {
-			Running  bool `json:"running"`
-			VNC      bool `json:"vnc"`
-			Chrome   bool `json:"chrome"`
-			CDPReady bool `json:"cdp_ready"`
-			CDPPort  int  `json:"cdp_port"`
+			Profile  string `json:"profile"`
+			Running  bool   `json:"running"`
+			VNC      bool   `json:"vnc"`
+			Chrome   bool   `json:"chrome"`
+			CDPReady bool   `json:"cdp_ready"`
+			CDPPort  int    `json:"cdp_port"`
 		}
 		if err := json.Unmarshal([]byte(text[start:end+1]), &parsed); err == nil {
+			if parsed.Profile != "" {
+				payload.Profile = parsed.Profile
+			}
 			payload.Running = parsed.Running
 			payload.VNC = parsed.VNC
 			payload.Chrome = parsed.Chrome
@@ -209,17 +236,23 @@ func (s *BrowserService) resolveContainerIP(ctx context.Context, containerName s
 		joinNet = isolatedBrowserNet
 	}
 
-	// Determine networks visible to this PentAGI server container.
+	// Determine networks visible to this Vulnix server container (fallback to known container names).
 	selfNetworks := []string{}
 	selfID := ""
+	candidates := []string{}
 	if host, err := os.Hostname(); err == nil && host != "" {
-		if selfInfo, err := cli.ContainerInspect(ctx, host); err == nil {
+		candidates = append(candidates, host)
+	}
+	candidates = append(candidates, "vulnix", "pentagi")
+	for _, cand := range candidates {
+		if selfInfo, err := cli.ContainerInspect(ctx, cand); err == nil {
 			selfID = selfInfo.ID
 			if selfInfo.NetworkSettings != nil {
 				for netName := range selfInfo.NetworkSettings.Networks {
 					selfNetworks = append(selfNetworks, netName)
 				}
 			}
+			break
 		}
 	}
 
@@ -228,7 +261,10 @@ func (s *BrowserService) resolveContainerIP(ctx context.Context, containerName s
 		if err := ensureIsolatedBrowserNetwork(ctx, cli, joinNet); err != nil {
 			return "", fmt.Errorf("failed to ensure isolated browser network %s: %w", joinNet, err)
 		}
-		if selfID != "" && !slices.Contains(selfNetworks, joinNet) {
+		if selfID == "" {
+			return "", fmt.Errorf("could not resolve server container ID to attach to %s", joinNet)
+		}
+		if !slices.Contains(selfNetworks, joinNet) {
 			if err := cli.NetworkConnect(ctx, joinNet, selfID, &network.EndpointSettings{}); err != nil {
 				if !strings.Contains(strings.ToLower(err.Error()), "already exists") {
 					return "", fmt.Errorf("failed to attach server to %s: %w", joinNet, err)
@@ -291,19 +327,20 @@ func (s *BrowserService) GetBrowserStatus(c *gin.Context) {
 	if !ok {
 		return
 	}
+	profile := normalizeBrowserProfile(c.Query("profile"))
 
 	ctx, cancel := context.WithTimeout(c.Request.Context(), 8*time.Second)
 	defer cancel()
 
-	out, err := s.execBrowserUI(ctx, containerName, "status")
+	out, err := s.execBrowserUI(ctx, containerName, "--profile", profile, "status")
 	if err != nil {
-		payload := parseBrowserStatusJSON(nil, flowID, containerName)
+		payload := parseBrowserStatusJSON(nil, flowID, containerName, profile)
 		payload.Error = "Worker container not running or browser-ui not installed (rebuild vulnix-kali-web:local)"
 		response.Success(c, http.StatusOK, payload)
 		return
 	}
 
-	response.Success(c, http.StatusOK, parseBrowserStatusJSON(out, flowID, containerName))
+	response.Success(c, http.StatusOK, parseBrowserStatusJSON(out, flowID, containerName, profile))
 }
 
 func (s *BrowserService) StartBrowser(c *gin.Context) {
@@ -311,6 +348,7 @@ func (s *BrowserService) StartBrowser(c *gin.Context) {
 	if !ok {
 		return
 	}
+	profile := normalizeBrowserProfile(c.Query("profile"))
 
 	var req browserStartRequest
 	_ = c.ShouldBindJSON(&req)
@@ -332,13 +370,13 @@ func (s *BrowserService) StartBrowser(c *gin.Context) {
 		logger.FromContext(c).WithError(err).Warn("browser network check failed")
 	}
 
-	out, err := s.execBrowserUI(ctx, containerName, "start", targetURL)
+	out, err := s.execBrowserUI(ctx, containerName, "--profile", profile, "start", targetURL)
 	if err != nil {
 		response.Error(c, response.ErrInternal, fmt.Errorf("failed to start live browser: %w", err))
 		return
 	}
 
-	response.Success(c, http.StatusOK, parseBrowserStatusJSON(out, flowID, containerName))
+	response.Success(c, http.StatusOK, parseBrowserStatusJSON(out, flowID, containerName, profile))
 }
 
 func (s *BrowserService) OpenBrowserURL(c *gin.Context) {
@@ -346,6 +384,7 @@ func (s *BrowserService) OpenBrowserURL(c *gin.Context) {
 	if !ok {
 		return
 	}
+	profile := normalizeBrowserProfile(c.Query("profile"))
 
 	var req browserStartRequest
 	if err := c.ShouldBindJSON(&req); err != nil || strings.TrimSpace(req.URL) == "" {
@@ -363,13 +402,44 @@ func (s *BrowserService) OpenBrowserURL(c *gin.Context) {
 	ctx, cancel := context.WithTimeout(c.Request.Context(), 25*time.Second)
 	defer cancel()
 
-	out, err := s.execBrowserUI(ctx, containerName, "open", targetURL)
+	out, err := s.execBrowserUI(ctx, containerName, "--profile", profile, "open", targetURL)
 	if err != nil {
 		response.Error(c, response.ErrInternal, fmt.Errorf("failed to open URL in live browser: %w", err))
 		return
 	}
 
-	response.Success(c, http.StatusOK, parseBrowserStatusJSON(out, flowID, containerName))
+	response.Success(c, http.StatusOK, parseBrowserStatusJSON(out, flowID, containerName, profile))
+}
+
+// TypeBrowserText inserts clipboard/pasted text directly into the focused input inside
+// the selected Live Browser profile via Playwright CDP (reliable alternative to noVNC clipboard).
+func (s *BrowserService) TypeBrowserText(c *gin.Context) {
+	flowID, containerName, ok := s.resolveAuthorizedContainer(c)
+	if !ok {
+		return
+	}
+	profile := normalizeBrowserProfile(c.Query("profile"))
+
+	var req browserTypeRequest
+	if err := c.ShouldBindJSON(&req); err != nil || req.Text == "" {
+		response.Error(c, response.ErrFlowsInvalidRequest, fmt.Errorf("text is required"))
+		return
+	}
+	if len(req.Text) > 4096 {
+		response.Error(c, response.ErrFlowsInvalidRequest, fmt.Errorf("text too long (max 4096 chars)"))
+		return
+	}
+
+	ctx, cancel := context.WithTimeout(c.Request.Context(), 15*time.Second)
+	defer cancel()
+
+	out, err := s.execBrowserUI(ctx, containerName, "--profile", profile, "type", req.Text)
+	if err != nil {
+		response.Error(c, response.ErrInternal, fmt.Errorf("failed to type text in live browser: %w", err))
+		return
+	}
+
+	response.Success(c, http.StatusOK, parseBrowserStatusJSON(out, flowID, containerName, profile))
 }
 
 func (s *BrowserService) StopBrowser(c *gin.Context) {
@@ -377,20 +447,29 @@ func (s *BrowserService) StopBrowser(c *gin.Context) {
 	if !ok {
 		return
 	}
+	profile := normalizeBrowserProfile(c.Query("profile"))
 
 	ctx, cancel := context.WithTimeout(c.Request.Context(), 12*time.Second)
 	defer cancel()
 
-	out, err := s.execBrowserUI(ctx, containerName, "stop")
+	out, err := s.execBrowserUI(ctx, containerName, "--profile", profile, "stop")
 	if err != nil {
 		response.Error(c, response.ErrInternal, fmt.Errorf("failed to stop live browser: %w", err))
 		return
 	}
 
-	response.Success(c, http.StatusOK, parseBrowserStatusJSON(out, flowID, containerName))
+	response.Success(c, http.StatusOK, parseBrowserStatusJSON(out, flowID, containerName, profile))
 }
 
 func (s *BrowserService) ProxyBrowserView(c *gin.Context) {
+	s.proxyBrowserViewPort(c, browserNoVNCPortA)
+}
+
+func (s *BrowserService) ProxyBrowserViewB(c *gin.Context) {
+	s.proxyBrowserViewPort(c, browserNoVNCPortB)
+}
+
+func (s *BrowserService) proxyBrowserViewPort(c *gin.Context, port int) {
 	_, containerName, ok := s.resolveAuthorizedContainer(c)
 	if !ok {
 		return
@@ -404,7 +483,7 @@ func (s *BrowserService) ProxyBrowserView(c *gin.Context) {
 		return
 	}
 
-	target, err := url.Parse(fmt.Sprintf("http://%s:%d", workerIP, browserNoVNCPort))
+	target, err := url.Parse(fmt.Sprintf("http://%s:%d", workerIP, port))
 	if err != nil {
 		c.String(http.StatusInternalServerError, "Invalid proxy target")
 		return
