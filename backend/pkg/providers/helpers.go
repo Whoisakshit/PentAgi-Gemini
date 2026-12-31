@@ -89,7 +89,10 @@ func markReflectorRetry(ctx context.Context) context.Context {
 
 type repeatingDetector struct {
 	funcCalls []llms.FunctionCall
+	history   []llms.FunctionCall
 }
+
+const maxCycleHistory = 12
 
 func (rd *repeatingDetector) detect(toolCall llms.ToolCall) bool {
 	if toolCall.FunctionCall == nil {
@@ -98,20 +101,56 @@ func (rd *repeatingDetector) detect(toolCall llms.ToolCall) bool {
 
 	funcCall := rd.clearCallArguments(toolCall.FunctionCall)
 
+	// Maintain sliding window for periodic / alternating cycle detection (e.g. A->B->A->B).
+	rd.history = append(rd.history, funcCall)
+	if len(rd.history) > maxCycleHistory {
+		rd.history = rd.history[len(rd.history)-maxCycleHistory:]
+	}
+
+	// 1. Consecutive identical calls check (preserves existing funcCalls length contract).
 	if len(rd.funcCalls) == 0 {
 		rd.funcCalls = append(rd.funcCalls, funcCall)
-		return false
+	} else {
+		lastToolCall := rd.funcCalls[len(rd.funcCalls)-1]
+		if lastToolCall.Name != funcCall.Name || lastToolCall.Arguments != funcCall.Arguments {
+			rd.funcCalls = []llms.FunctionCall{funcCall}
+		} else {
+			rd.funcCalls = append(rd.funcCalls, funcCall)
+			if len(rd.funcCalls) >= RepeatingToolCallThreshold {
+				return true
+			}
+		}
 	}
 
-	lastToolCall := rd.funcCalls[len(rd.funcCalls)-1]
-	if lastToolCall.Name != funcCall.Name || lastToolCall.Arguments != funcCall.Arguments {
-		rd.funcCalls = []llms.FunctionCall{funcCall}
-		return false
+	// 2. Periodic cycle detection (period 2..4 repeated at least 2 full times + 1).
+	n := len(rd.history)
+	for period := 2; period <= 4; period++ {
+		if n < period*2+1 {
+			continue
+		}
+		matched := true
+		for i := 0; i < period; i++ {
+			a := rd.history[n-1-i]
+			b := rd.history[n-1-i-period]
+			if a.Name != b.Name || a.Arguments != b.Arguments {
+				matched = false
+				break
+			}
+		}
+		if matched && rd.history[n-1].Name == rd.history[n-1-2*period].Name &&
+			rd.history[n-1].Arguments == rd.history[n-1-2*period].Arguments {
+			return true
+		}
 	}
 
-	rd.funcCalls = append(rd.funcCalls, funcCall)
-
-	return len(rd.funcCalls) >= RepeatingToolCallThreshold
+	// 3. Same tool + same target repeated 4+ times inside the recent window.
+	dupCount := 0
+	for _, past := range rd.history {
+		if past.Name == funcCall.Name && past.Arguments == funcCall.Arguments {
+			dupCount++
+		}
+	}
+	return dupCount >= RepeatingToolCallThreshold+1
 }
 
 func (rd *repeatingDetector) clearCallArguments(toolCall *llms.FunctionCall) llms.FunctionCall {
@@ -121,6 +160,7 @@ func (rd *repeatingDetector) clearCallArguments(toolCall *llms.FunctionCall) llm
 	}
 
 	delete(v, "message")
+	delete(v, "timeout")
 	var keys []string
 	for k := range v {
 		keys = append(keys, k)
@@ -778,7 +818,11 @@ func (fp *flowProvider) getExecutionContext(ctx context.Context, taskID, subtask
 		return "", err
 	}
 
-	if lessons := evidence.FormatRelevantLessons(execCtx, 5, evidence.DefaultStore()); lessons != "" {
+	store := evidence.DefaultStore()
+	if compactCtx, ctxErr := evidence.FormatCompactContext(fp.flowID, store); ctxErr == nil && compactCtx != "" {
+		execCtx += "\n\n<assessment_context>\n" + compactCtx + "</assessment_context>"
+	}
+	if lessons := evidence.FormatRelevantLessonsForUser(fp.userID, execCtx, 5, store); lessons != "" {
 		execCtx += lessons
 	}
 	return execCtx, nil

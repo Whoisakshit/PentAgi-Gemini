@@ -328,6 +328,21 @@ func NewProviderController(
 		providers[provider.DefaultProviderNameQwen] = p
 	}
 
+	// Wire cross-provider failover when FALLBACK_PROVIDER matches another initialized provider (#92).
+	if fbName := strings.TrimSpace(strings.ToLower(cfg.FallbackProvider)); fbName != "" {
+		if fbPrv, ok := providers[provider.ProviderName(fbName)]; ok {
+			for name, primary := range providers {
+				if strings.EqualFold(string(name), fbName) {
+					continue
+				}
+				providers[name] = provider.NewFallbackProvider(primary, fbPrv)
+			}
+			logrus.WithField("fallback_provider", fbName).Info("enabled cross-provider LLM failover")
+		} else {
+			logrus.WithField("fallback_provider", fbName).Warn("FALLBACK_PROVIDER is not configured/initialized; failover disabled")
+		}
+	}
+
 	summarizerAgent := csum.NewSummarizer(csum.SummarizerConfig{
 		PreserveLast:   cfg.SummarizerPreserveLast,
 		UseQA:          cfg.SummarizerUseQA,
@@ -453,6 +468,7 @@ func (pc *providerController) NewFlowProvider(
 		mx:              &sync.RWMutex{},
 		embedder:        pc.embedder,
 		graphitiClient:  pc.graphitiClient,
+		userID:          userID,
 		flowID:          flowID,
 		dataDir:         pc.cfg.DataDir,
 		publicIP:        pc.publicIP,
@@ -505,6 +521,7 @@ func (pc *providerController) LoadFlowProvider(
 		mx:              &sync.RWMutex{},
 		embedder:        pc.embedder,
 		graphitiClient:  pc.graphitiClient,
+		userID:          userID,
 		flowID:          flowID,
 		dataDir:         pc.cfg.DataDir,
 		publicIP:        pc.publicIP,
@@ -602,6 +619,7 @@ func (pc *providerController) NewAssistantProvider(
 			mx:              &sync.RWMutex{},
 			embedder:        pc.embedder,
 			graphitiClient:  pc.graphitiClient,
+			userID:          userID,
 			flowID:          flowID,
 			dataDir:         pc.cfg.DataDir,
 			publicIP:        pc.publicIP,
@@ -657,6 +675,7 @@ func (pc *providerController) LoadAssistantProvider(
 			mx:              &sync.RWMutex{},
 			embedder:        pc.embedder,
 			graphitiClient:  pc.graphitiClient,
+			userID:          userID,
 			flowID:          flowID,
 			dataDir:         pc.cfg.DataDir,
 			publicIP:        pc.publicIP,

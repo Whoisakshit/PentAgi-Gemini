@@ -11,24 +11,18 @@
 Files touched: `backend/pkg/providers/gemini/gemini.go`, `backend/pkg/config/config.go`,
 `.env.example`, `docker-compose.yml`, `backend/cmd/installer/files/links/docker-compose.yml`.
 
-## 2. Lower max_tokens per agent (config change, no rebuild needed)
+## 2. Token budgets & reasoning effort (`config.yml` + high-reasoning preset)
 `backend/pkg/providers/gemini/config.yml`
-- Cut every agent's `max_tokens` roughly 4-8x from the previous values.
-- Short/simple agents (simple, simple_json, reflector, enricher) → 1024 tokens.
-- Agents that need more room to avoid truncating output (primary_agent, assistant,
-  refiner, coder) → 3072 tokens.
-- generator (final report writer) → 4096 tokens — kept a bit higher than 1024
-  because a full pentest report/report section genuinely needs more room; at 1024
-  it would get cut off mid-report, which breaks core functionality.
-- Also dropped `reasoning.effort` from `medium`/`high` down to `low` everywhere —
-  "thinking" tokens count against your token budget too, so this saves tokens on
-  every single call without materially hurting tool-calling behavior on a
-  lite-tier model.
+- Balanced token budgets so pentest outputs and reports are not truncated mid-action:
+  - Short/simple agents (`simple`, `simple_json`, `reflector`, `enricher`) → 1536 tokens.
+  - `searcher`, `installer` → 2048 tokens; `adviser` → 3072 tokens.
+  - `primary_agent`, `assistant`, `refiner`, `coder`, `pentester` → 4096 tokens.
+  - `generator` (planning / report writer) → 6144 tokens.
+- `reasoning.effort` is set to `medium` for `generator`, `adviser`, `coder`, and `pentester`, and `low` for lightweight agents.
+- For complex engagements on paid tiers, set `GEMINI_CONFIG_PATH=examples/configs/gemini-pro-pentest.provider.yml` (`gemini-3.1-pro-preview` / `gemini-3.5-flash`).
+- Set `FALLBACK_PROVIDER` (e.g., `openai`, `anthropic`, `deepseek`, `ollama`, `custom`) to enable cross-provider failover on transient errors (daily quota exhaustion is excluded from retry loops).
 
-Note: this is a config file only, so it doesn't need a Docker rebuild — mounting
-this file (or copying it into place in a running installation) is enough if you
-don't want to rebuild the image at all. It's baked into the binary via `go:embed`
-though, so if you want it truly built-in, rebuild.
+Note: `GEMINI_CONFIG_PATH` overrides the embedded YAML at runtime with no rebuild required.
 
 ## 3. Recommended `.env` values to cut iterations (no rebuild needed)
 These are already supported by the app, just usually left at their defaults.
@@ -46,21 +40,16 @@ GEMINI_RATE_LIMIT_RPM=13
 
 These directly cut the number of LLM calls a single task/subtask can make before
 it's forced to wrap up, which is normally the single biggest driver of request
-volume — much more so than the reflector/validator/summarizer.
+volume — much more so than the reflector/summarizer.
 
-## 4. Why the summarizer/reflector were NOT removed
-- The "summarizer" (`backend/pkg/csum/chain_summary.go`) is a **local, non-LLM**
-  byte-size-based truncation of the conversation history. It costs zero extra API
-  requests — removing it would only make your prompts bigger (more input tokens
-  per call, and could break long-running tasks by overflowing context), so it was
-  left alone.
-- The **reflector** is only invoked as an error-recovery path (when the model
-  fails to produce a valid tool call, or right before an agent is about to hit its
-  iteration ceiling). It's not called on every turn, so it isn't a major
-  contributor to your request count. Removing it would mean tasks that go wrong
-  just die instead of self-correcting, which does hurt core performance for very
-  little quota savings — so it was left in place, just bounded by the lower
-  `max_tokens` above like every other agent.
-- There is no separate "validator" agent type in this codebase (only the agent
-  types listed in `pconfig.AllAgentTypes`); if you meant something else by
-  "validator," let me know what you were referring to and I can take a closer look.
+## 4. How the summarizer & reflector actually behave
+- **Correction**: `backend/pkg/csum/chain_summary.go` **is NOT purely non-LLM**. When conversation history exceeds the byte-size thresholds (`SUMMARIZER_LAST_SEC_BYTES`, `SUMMARIZER_MAX_BP_BYTES`, `SUMMARIZER_MAX_QA_BYTES`), `Summarizer` invokes the configured LLM `handler(ctx, text)` to condense old messages before continuing. Raise those thresholds (at the cost of higher input tokens per call) or tune `SUMMARIZER_PRESERVE_LAST` if you want fewer summarization LLM calls.
+- The **reflector** is only invoked as an error-recovery path (when the model fails to produce a valid tool call, or right before an agent hits its iteration ceiling). Keeping it bounded by `max_tokens` lets tasks self-correct without burning excessive quota.
+- There is no separate "validator" agent type in this codebase (only the agent types listed in `pconfig.AllAgentTypes`). Independent vulnerability proof verification is instead performed deterministically by `/usr/local/bin/vuln-verify` and imported via the `import_verifier_proof` tool.
+
+## 5. Additional Vulnix 2.0 Security & Reliability Env Vars
+- `DOCKER_INSIDE=false` / `DOCKER_NET_ADMIN=false` (hardened defaults; avoid mounting `/var/run/docker.sock`)
+- `DOCKER_WORKER_MEMORY_MB=2048` / `DOCKER_WORKER_CPUS=2`
+- `NOVNC_PASSWORD=` (enforces VNC authentication; ephemeral password generated per session if unset)
+- `SCOPE_ALLOWED_TARGETS=`, `SCOPE_BLOCKED_TARGETS=169.254.169.254`, `SCOPE_BLOCK_PRIVATE=false`, `SCOPE_BLOCK_METADATA=true`, `SCOPE_RESOLVE_DNS=false`
+- `EXTERNAL_SSL_INSECURE=false` (TLS verification is ON by default across scripts and browser tools)

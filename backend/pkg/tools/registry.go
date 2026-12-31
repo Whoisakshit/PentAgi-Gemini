@@ -9,48 +9,50 @@ import (
 )
 
 const (
-	FinalyToolName             = "done"
-	AskUserToolName            = "ask"
-	MaintenanceToolName        = "maintenance"
-	MaintenanceResultToolName  = "maintenance_result"
-	CoderToolName              = "coder"
-	CodeResultToolName         = "code_result"
-	PentesterToolName          = "pentester"
-	HackResultToolName         = "hack_result"
-	AdviceToolName             = "advice"
-	MemoristToolName           = "memorist"
-	MemoristResultToolName     = "memorist_result"
-	BrowserToolName            = "browser"
-	GoogleToolName             = "google"
-	DuckDuckGoToolName         = "duckduckgo"
-	TavilyToolName             = "tavily"
-	TraversaalToolName         = "traversaal"
-	PerplexityToolName         = "perplexity"
-	SearxngToolName            = "searxng"
-	SploitusToolName           = "sploitus"
-	SearchToolName             = "search"
-	SearchResultToolName       = "search_result"
-	EnricherResultToolName     = "enricher_result"
-	SearchInMemoryToolName     = "search_in_memory"
-	SearchGuideToolName        = "search_guide"
-	StoreGuideToolName         = "store_guide"
-	SearchAnswerToolName       = "search_answer"
-	StoreAnswerToolName        = "store_answer"
-	SearchCodeToolName         = "search_code"
-	StoreCodeToolName          = "store_code"
-	GraphitiSearchToolName     = "graphiti_search"
-	ReportResultToolName       = "report_result"
-	SubtaskListToolName        = "subtask_list"
-	SubtaskPatchToolName       = "subtask_patch"
+	FinalyToolName               = "done"
+	AskUserToolName              = "ask"
+	MaintenanceToolName          = "maintenance"
+	MaintenanceResultToolName    = "maintenance_result"
+	CoderToolName                = "coder"
+	CodeResultToolName           = "code_result"
+	PentesterToolName            = "pentester"
+	HackResultToolName           = "hack_result"
+	AdviceToolName               = "advice"
+	MemoristToolName             = "memorist"
+	MemoristResultToolName       = "memorist_result"
+	BrowserToolName              = "browser"
+	GoogleToolName               = "google"
+	DuckDuckGoToolName           = "duckduckgo"
+	TavilyToolName               = "tavily"
+	TraversaalToolName           = "traversaal"
+	PerplexityToolName           = "perplexity"
+	SearxngToolName              = "searxng"
+	SploitusToolName             = "sploitus"
+	SearchToolName               = "search"
+	SearchResultToolName         = "search_result"
+	EnricherResultToolName       = "enricher_result"
+	SearchInMemoryToolName       = "search_in_memory"
+	SearchGuideToolName          = "search_guide"
+	StoreGuideToolName           = "store_guide"
+	SearchAnswerToolName         = "search_answer"
+	StoreAnswerToolName          = "store_answer"
+	SearchCodeToolName           = "search_code"
+	StoreCodeToolName            = "store_code"
+	GraphitiSearchToolName       = "graphiti_search"
+	ReportResultToolName         = "report_result"
+	SubtaskListToolName          = "subtask_list"
+	SubtaskPatchToolName         = "subtask_patch"
 	TerminalToolName             = "terminal"
 	FileToolName                 = "file"
 	RecordFindingToolName        = "record_finding"
+	ImportVerifierProofToolName  = "import_verifier_proof"
+	UpdateCoverageToolName       = "update_coverage"
 	GetAssessmentContextToolName = "get_assessment_context"
-	GetFlowStatusToolName      = "get_flow_status"
-	StopFlowToolName           = "stop_flow"
-	SubmitFlowInputToolName    = "submit_flow_input"
-	PatchFlowSubtasksToolName  = "patch_flow_subtasks"
-	WaitFlowCompletionToolName = "wait_flow_completion"
+	GetFlowStatusToolName        = "get_flow_status"
+	StopFlowToolName             = "stop_flow"
+	SubmitFlowInputToolName      = "submit_flow_input"
+	PatchFlowSubtasksToolName    = "patch_flow_subtasks"
+	WaitFlowCompletionToolName   = "wait_flow_completion"
 )
 
 type ToolType int
@@ -96,48 +98,50 @@ func GetToolType(name string) ToolType {
 }
 
 var toolsTypeMapping = map[string]ToolType{
-	FinalyToolName:             BarrierToolType,
-	AskUserToolName:            BarrierToolType,
-	MaintenanceToolName:        AgentToolType,
-	MaintenanceResultToolName:  StoreAgentResultToolType,
-	CoderToolName:              AgentToolType,
-	CodeResultToolName:         StoreAgentResultToolType,
-	PentesterToolName:          AgentToolType,
-	HackResultToolName:         StoreAgentResultToolType,
-	AdviceToolName:             AgentToolType,
-	MemoristToolName:           AgentToolType,
-	MemoristResultToolName:     StoreAgentResultToolType,
-	BrowserToolName:            SearchNetworkToolType,
-	GoogleToolName:             SearchNetworkToolType,
-	DuckDuckGoToolName:         SearchNetworkToolType,
-	TavilyToolName:             SearchNetworkToolType,
-	TraversaalToolName:         SearchNetworkToolType,
-	PerplexityToolName:         SearchNetworkToolType,
-	SearxngToolName:            SearchNetworkToolType,
-	SploitusToolName:           SearchNetworkToolType,
-	SearchToolName:             AgentToolType,
-	SearchResultToolName:       StoreAgentResultToolType,
-	EnricherResultToolName:     StoreAgentResultToolType,
-	SearchInMemoryToolName:     SearchVectorDbToolType,
-	SearchGuideToolName:        SearchVectorDbToolType,
-	StoreGuideToolName:         StoreVectorDbToolType,
-	SearchAnswerToolName:       SearchVectorDbToolType,
-	StoreAnswerToolName:        StoreVectorDbToolType,
-	SearchCodeToolName:         SearchVectorDbToolType,
-	StoreCodeToolName:          StoreVectorDbToolType,
-	GraphitiSearchToolName:     SearchVectorDbToolType,
-	ReportResultToolName:       StoreAgentResultToolType,
-	SubtaskListToolName:        StoreAgentResultToolType,
-	SubtaskPatchToolName:       StoreAgentResultToolType,
+	FinalyToolName:               BarrierToolType,
+	AskUserToolName:              BarrierToolType,
+	MaintenanceToolName:          AgentToolType,
+	MaintenanceResultToolName:    StoreAgentResultToolType,
+	CoderToolName:                AgentToolType,
+	CodeResultToolName:           StoreAgentResultToolType,
+	PentesterToolName:            AgentToolType,
+	HackResultToolName:           StoreAgentResultToolType,
+	AdviceToolName:               AgentToolType,
+	MemoristToolName:             AgentToolType,
+	MemoristResultToolName:       StoreAgentResultToolType,
+	BrowserToolName:              SearchNetworkToolType,
+	GoogleToolName:               SearchNetworkToolType,
+	DuckDuckGoToolName:           SearchNetworkToolType,
+	TavilyToolName:               SearchNetworkToolType,
+	TraversaalToolName:           SearchNetworkToolType,
+	PerplexityToolName:           SearchNetworkToolType,
+	SearxngToolName:              SearchNetworkToolType,
+	SploitusToolName:             SearchNetworkToolType,
+	SearchToolName:               AgentToolType,
+	SearchResultToolName:         StoreAgentResultToolType,
+	EnricherResultToolName:       StoreAgentResultToolType,
+	SearchInMemoryToolName:       SearchVectorDbToolType,
+	SearchGuideToolName:          SearchVectorDbToolType,
+	StoreGuideToolName:           StoreVectorDbToolType,
+	SearchAnswerToolName:         SearchVectorDbToolType,
+	StoreAnswerToolName:          StoreVectorDbToolType,
+	SearchCodeToolName:           SearchVectorDbToolType,
+	StoreCodeToolName:            StoreVectorDbToolType,
+	GraphitiSearchToolName:       SearchVectorDbToolType,
+	ReportResultToolName:         StoreAgentResultToolType,
+	SubtaskListToolName:          StoreAgentResultToolType,
+	SubtaskPatchToolName:         StoreAgentResultToolType,
 	TerminalToolName:             EnvironmentToolType,
 	FileToolName:                 EnvironmentToolType,
 	RecordFindingToolName:        StoreAgentResultToolType,
+	ImportVerifierProofToolName:  StoreAgentResultToolType,
+	UpdateCoverageToolName:       StoreAgentResultToolType,
 	GetAssessmentContextToolName: SearchVectorDbToolType,
-	GetFlowStatusToolName:      EnvironmentToolType,
-	StopFlowToolName:           EnvironmentToolType,
-	SubmitFlowInputToolName:    EnvironmentToolType,
-	PatchFlowSubtasksToolName:  EnvironmentToolType,
-	WaitFlowCompletionToolName: EnvironmentToolType,
+	GetFlowStatusToolName:        EnvironmentToolType,
+	StopFlowToolName:             EnvironmentToolType,
+	SubmitFlowInputToolName:      EnvironmentToolType,
+	PatchFlowSubtasksToolName:    EnvironmentToolType,
+	WaitFlowCompletionToolName:   EnvironmentToolType,
 }
 
 var reflector = &jsonschema.Reflector{
@@ -435,13 +439,25 @@ var registryDefinitions = map[string]llms.FunctionDefinition{
 	},
 	RecordFindingToolName: {
 		Name: RecordFindingToolName,
-		Description: "Record a structured security finding with severity, validation status, affected target, and evidence summary. " +
-			"Use status='confirmed' only when backed by concrete observed evidence.",
+		Description: "Record a structured security finding with category, CWE, CVSS, severity, status, affected target, and redacted request/response/negative-control evidence. " +
+			"Agents cannot self-promote findings to 'confirmed' or 'impact_verified'; use import_verifier_proof with a vuln-verify JSON proof artifact instead.",
 		Parameters: reflector.Reflect(&RecordFindingAction{}),
+	},
+	ImportVerifierProofToolName: {
+		Name: ImportVerifierProofToolName,
+		Description: "Import a structured JSON verification artifact produced by /usr/local/bin/vuln-verify (saved under /work/ or /tmp/vulnix-proofs/). " +
+			"This is the ONLY tool allowed to promote a finding to 'impact_verified'.",
+		Parameters: reflector.Reflect(&ImportVerifierProofAction{}),
+	},
+	UpdateCoverageToolName: {
+		Name: UpdateCoverageToolName,
+		Description: "Persist tested endpoints, identity labels, vulnerability classes, and phase checkpoints in the flow assessment coverage tracker. " +
+			"Returns remaining uncovered vulnerability class gaps.",
+		Parameters: reflector.Reflect(&UpdateCoverageAction{}),
 	},
 	GetAssessmentContextToolName: {
 		Name: GetAssessmentContextToolName,
-		Description: "Retrieve compact persistent assessment context (discovered assets, endpoints, and recorded findings) " +
+		Description: "Retrieve compact persistent assessment context (discovered assets, endpoints, observations, coverage gaps, checkpoints, and recorded findings) " +
 			"for the current flow without re-running scans.",
 		Parameters: reflector.Reflect(&GetAssessmentContextAction{}),
 	},

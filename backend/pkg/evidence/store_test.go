@@ -14,13 +14,20 @@ func TestStoreSaveAndLoad(t *testing.T) {
 		},
 		Findings: []Finding{
 			{
-				ID:             "F-100",
-				Title:          "Outdated TLS cipher",
-				Severity:       SeverityMedium,
-				Status:         StatusConfirmed,
-				AffectedTarget: "10.10.1.5:443",
+				ID:                "F-100",
+				Title:             "Outdated TLS cipher",
+				Severity:          SeverityMedium,
+				Status:            StatusConfirmed,
+				AffectedTarget:    "10.10.1.5:443",
+				ReproductionSteps: "Verified TLS 1.0 handshake succeeds via openssl s_client -tls1",
 				Evidence: []EvidenceItem{
-					{Type: "tls_scan", Source: "nmap", Summary: "TLSv1.0 enabled", Timestamp: time.Now().UTC()},
+					{
+						Type:      "verified_poc",
+						Source:    "openssl",
+						Summary:   "TLSv1.0 handshake succeeded",
+						Verified:  true,
+						Timestamp: time.Now().UTC(),
+					},
 				},
 				CreatedAt: time.Now().UTC(),
 			},

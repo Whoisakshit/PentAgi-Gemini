@@ -807,7 +807,8 @@ func (fte *flowToolsExecutor) GetAssistantExecutor(cfg AssistantExecutorConfig) 
 		return nil, fmt.Errorf("failed to get container %d: %w", fte.flowID, err)
 	}
 
-	term := NewTerminalTool(
+	term := NewTerminalToolForUser(
+		fte.userID,
 		fte.flowID, nil, nil,
 		container.ID,
 		container.LocalID.String,
@@ -820,12 +821,16 @@ func (fte *flowToolsExecutor) GetAssistantExecutor(cfg AssistantExecutorConfig) 
 		registryDefinitions[TerminalToolName],
 		registryDefinitions[FileToolName],
 		registryDefinitions[RecordFindingToolName],
+		registryDefinitions[ImportVerifierProofToolName],
+		registryDefinitions[UpdateCoverageToolName],
 		registryDefinitions[GetAssessmentContextToolName],
 	}
 	handlers := map[string]ExecutorHandler{
 		TerminalToolName:             term.Handle,
 		FileToolName:                 term.Handle,
 		RecordFindingToolName:        handleRecordFinding(fte.flowID),
+		ImportVerifierProofToolName:  handleImportVerifierProof(fte.flowID, term.(*terminal)),
+		UpdateCoverageToolName:       handleUpdateCoverage(fte.flowID),
 		GetAssessmentContextToolName: handleGetAssessmentContext(fte.flowID),
 	}
 
@@ -1125,7 +1130,8 @@ func (fte *flowToolsExecutor) GetInstallerExecutor(cfg InstallerExecutorConfig) 
 		return nil, fmt.Errorf("failed to get container %d: %w", fte.flowID, err)
 	}
 
-	term := NewTerminalTool(
+	term := NewTerminalToolForUser(
+		fte.userID,
 		fte.flowID,
 		cfg.TaskID,
 		cfg.SubtaskID,
@@ -1231,7 +1237,8 @@ func (fte *flowToolsExecutor) GetCoderExecutor(cfg CoderExecutorConfig) (Context
 		return nil, fmt.Errorf("failed to get container %d: %w", fte.flowID, err)
 	}
 
-	term := NewTerminalTool(
+	term := NewTerminalToolForUser(
+		fte.userID,
 		fte.flowID,
 		cfg.TaskID,
 		cfg.SubtaskID,
@@ -1354,7 +1361,8 @@ func (fte *flowToolsExecutor) GetPentesterExecutor(cfg PentesterExecutorConfig) 
 		return nil, fmt.Errorf("failed to get container %d: %w", fte.flowID, err)
 	}
 
-	term := NewTerminalTool(
+	term := NewTerminalToolForUser(
+		fte.userID,
 		fte.flowID,
 		cfg.TaskID,
 		cfg.SubtaskID,
@@ -1385,6 +1393,8 @@ func (fte *flowToolsExecutor) GetPentesterExecutor(cfg PentesterExecutorConfig) 
 			registryDefinitions[TerminalToolName],
 			registryDefinitions[FileToolName],
 			registryDefinitions[RecordFindingToolName],
+			registryDefinitions[ImportVerifierProofToolName],
+			registryDefinitions[UpdateCoverageToolName],
 			registryDefinitions[GetAssessmentContextToolName],
 		},
 		handlers: map[string]ExecutorHandler{
@@ -1397,6 +1407,8 @@ func (fte *flowToolsExecutor) GetPentesterExecutor(cfg PentesterExecutorConfig) 
 			TerminalToolName:             term.Handle,
 			FileToolName:                 term.Handle,
 			RecordFindingToolName:        handleRecordFinding(fte.flowID),
+			ImportVerifierProofToolName:  handleImportVerifierProof(fte.flowID, term.(*terminal)),
+			UpdateCoverageToolName:       handleUpdateCoverage(fte.flowID),
 			GetAssessmentContextToolName: handleGetAssessmentContext(fte.flowID),
 		},
 		barriers: map[string]struct{}{
@@ -1636,7 +1648,8 @@ func (fte *flowToolsExecutor) GetGeneratorExecutor(cfg GeneratorExecutorConfig) 
 		return nil, fmt.Errorf("failed to get container %d: %w", fte.flowID, err)
 	}
 
-	term := NewTerminalTool(
+	term := NewTerminalToolForUser(
+		fte.userID,
 		fte.flowID,
 		&cfg.TaskID,
 		nil,
@@ -1704,7 +1717,8 @@ func (fte *flowToolsExecutor) GetRefinerExecutor(cfg RefinerExecutorConfig) (Con
 		return nil, fmt.Errorf("failed to get container %d: %w", fte.flowID, err)
 	}
 
-	term := NewTerminalTool(
+	term := NewTerminalToolForUser(
+		fte.userID,
 		fte.flowID,
 		&cfg.TaskID,
 		nil,
@@ -1768,7 +1782,8 @@ func (fte *flowToolsExecutor) GetMemoristExecutor(cfg MemoristExecutorConfig) (C
 		return nil, fmt.Errorf("failed to get container %d: %w", fte.flowID, err)
 	}
 
-	term := NewTerminalTool(
+	term := NewTerminalToolForUser(
+		fte.userID,
 		fte.flowID,
 		cfg.TaskID,
 		cfg.SubtaskID,
@@ -1839,7 +1854,8 @@ func (fte *flowToolsExecutor) GetEnricherExecutor(cfg EnricherExecutorConfig) (C
 		return nil, fmt.Errorf("failed to get container %d: %w", fte.flowID, err)
 	}
 
-	term := NewTerminalTool(
+	term := NewTerminalToolForUser(
+		fte.userID,
 		fte.flowID,
 		cfg.TaskID,
 		cfg.SubtaskID,

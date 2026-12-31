@@ -456,6 +456,7 @@ func setAssessmentGroup(parent *gin.RouterGroup, svc *services.AssessmentService
 	assessmentGroup := parent.Group("/flows/:flowID/assessment")
 	{
 		assessmentGroup.GET("/", svc.GetFlowAssessment)
+		assessmentGroup.PATCH("/findings/:findingID/review", svc.ReviewFinding)
 	}
 }
 

@@ -13,6 +13,7 @@ import (
 	"pentagi/pkg/database"
 	obs "pentagi/pkg/observability"
 	"pentagi/pkg/observability/langfuse"
+	"pentagi/pkg/redact"
 	"pentagi/pkg/schema"
 
 	"github.com/vxcontrol/langchaingo/documentloaders"
@@ -320,19 +321,18 @@ func (ce *customExecutor) Execute(
 			}
 			resultFormat = database.MsglogResultFormatMarkdown
 		} else if allowSummarize && len(result) > DefaultResultSizeLimit*2 {
-			result = fmt.Sprintf("%s\n[0:%d bytes]\n... [truncated] ...\n[%d:%d bytes]\n%s",
-				result[:DefaultResultSizeLimit],
-				DefaultResultSizeLimit,
-				len(result)-DefaultResultSizeLimit,
-				len(result),
-				result[len(result)-DefaultResultSizeLimit:],
-			)
+			result = truncatePreservingSignals(result, DefaultResultSizeLimit)
 		}
 
 		durationDelta := time.Since(startTime).Seconds()
-		err = ce.tclp.UpdateLogSuccess(ctx, tcID, result, durationDelta)
+		err = ce.tclp.UpdateLogSuccess(ctx, tcID, redact.Text(result), durationDelta)
 		if err != nil {
 			return "", resultFormat, fmt.Errorf("failed to update toolcall result: %w", err)
+		}
+
+		// Wrap untrusted target-controlled outputs to mitigate prompt injection (#140).
+		if allowSummarize {
+			result = redact.WrapUntrusted(name, result)
 		}
 
 		return result, resultFormat, nil
@@ -340,6 +340,9 @@ func (ce *customExecutor) Execute(
 
 	if msg == "" { // no arg message to log and execute handler immediately
 		result, _, err := wrapHandler(ctx, name, args)
+		if err == nil && GetToolType(name) == EnvironmentToolType {
+			_ = ce.storeToolResult(ctx, name, result, args)
+		}
 		obsWrapper.end(result, err, time.Since(startTime).Seconds())
 		return result, err
 	}
@@ -356,7 +359,7 @@ func (ce *customExecutor) Execute(
 	}
 
 	if msgID != 0 {
-		if err := ce.mlp.UpdateMsgResult(ctx, msgID, streamID, result, resultFormat); err != nil {
+		if err := ce.mlp.UpdateMsgResult(ctx, msgID, streamID, redact.Text(result), resultFormat); err != nil {
 			obsWrapper.end(result, err, time.Since(startTime).Seconds())
 			return "", err
 		}
@@ -525,9 +528,12 @@ func (ce *customExecutor) storeToolResult(ctx context.Context, name, result stri
 		return nil
 	}
 
+	redactedArgs := redact.Text(string(args))
+	redactedResult := redact.Text(result)
+
 	var buffer strings.Builder
-	buffer.WriteString(fmt.Sprintf("### Incoming arguments\n\n```json\n%s\n```\n\n", args))
-	buffer.WriteString(fmt.Sprintf("#### Tool result\n\n%s\n\n", result))
+	buffer.WriteString(fmt.Sprintf("### Incoming arguments\n\n```json\n%s\n```\n\n", redactedArgs))
+	buffer.WriteString(fmt.Sprintf("#### Tool result\n\n%s\n\n", redactedResult))
 	text := buffer.String()
 
 	split := textsplitter.NewRecursiveCharacter(
@@ -566,7 +572,7 @@ func (ce *customExecutor) storeToolResult(ctx context.Context, name, result stri
 		return fmt.Errorf("failed to store tool result: %w", err)
 	}
 
-	if agentCtx, ok := GetAgentContext(ctx); ok {
+	if agentCtx, ok := GetAgentContext(ctx); ok && ce.vslp != nil {
 		data := map[string]any{
 			"doc_type":  memoryVectorStoreDefaultType,
 			"tool_name": name,
@@ -582,7 +588,7 @@ func (ce *customExecutor) storeToolResult(ctx context.Context, name, result stri
 		if err != nil {
 			return fmt.Errorf("failed to marshal filters: %w", err)
 		}
-		query, err := ce.argsToMarkdown(args)
+		query, err := ce.argsToMarkdown(json.RawMessage(redactedArgs))
 		if err != nil {
 			return fmt.Errorf("failed to convert arguments to markdown: %w", err)
 		}
@@ -593,13 +599,73 @@ func (ce *customExecutor) storeToolResult(ctx context.Context, name, result stri
 			filtersData,
 			query,
 			database.VecstoreActionTypeStore,
-			result,
+			redactedResult,
 			ce.taskID,
 			ce.subtaskID,
 		)
 	}
 
 	return nil
+}
+
+func truncatePreservingSignals(result string, edgeBytes int) string {
+	head := result[:min(edgeBytes, len(result))]
+	tailStart := max(len(result)-edgeBytes, len(head))
+	tail := result[tailStart:]
+	middle := result[len(head):tailStart]
+
+	var kept []string
+	keptBytes := 0
+	const maxKeptBytes = 8 * 1024
+	for _, line := range strings.Split(middle, "\n") {
+		upper := strings.ToUpper(line)
+		if strings.Contains(upper, "[V]") ||
+			strings.Contains(upper, "[CRITICAL]") ||
+			strings.Contains(upper, "[HIGH]") ||
+			strings.Contains(upper, "[MEDIUM]") ||
+			strings.Contains(upper, "[IDOR_") ||
+			strings.Contains(upper, "[UNAUTH_") ||
+			strings.Contains(upper, "[VERTICAL_") ||
+			strings.Contains(upper, "[SQLI") ||
+			strings.Contains(upper, "[XSS") ||
+			strings.Contains(upper, "[SSRF") ||
+			strings.Contains(upper, "[SSTI") ||
+			strings.Contains(upper, "[CORS_") ||
+			strings.Contains(upper, "[GRAPHQL_") ||
+			strings.Contains(upper, "[RACE_") ||
+			strings.Contains(upper, "[TECH_HIT]") ||
+			strings.Contains(upper, "[TLS_ISSUE]") ||
+			strings.Contains(upper, "[TRUFFLEHOG]") ||
+			strings.Contains(upper, "[SCAN_STATUS]") ||
+			strings.Contains(upper, "[EXIT_CODE:") ||
+			strings.Contains(upper, "[OAUTH_") ||
+			strings.Contains(upper, "[JWT_") ||
+			strings.Contains(upper, "[SESSION_") ||
+			strings.Contains(upper, "[SAST_") ||
+			strings.Contains(upper, "[SCA_") ||
+			strings.Contains(upper, "[IAC_") ||
+			strings.Contains(upper, "[SECRET_") ||
+			strings.Contains(upper, "[MOBILE_") ||
+			strings.Contains(upper, "ERROR") ||
+			strings.Contains(upper, "TIMEOUT") {
+			if keptBytes+len(line)+1 > maxKeptBytes {
+				break
+			}
+			kept = append(kept, line)
+			keptBytes += len(line) + 1
+		}
+	}
+
+	var middleSummary strings.Builder
+	if len(kept) > 0 {
+		middleSummary.WriteString("\n... [middle truncated; high-signal lines preserved below] ...\n")
+		middleSummary.WriteString(strings.Join(kept, "\n"))
+		middleSummary.WriteString("\n")
+	} else {
+		middleSummary.WriteString("\n... [truncated] ...\n")
+	}
+	return fmt.Sprintf("%s\n[0:%d bytes]%s[%d:%d bytes]\n%s",
+		head, len(head), middleSummary.String(), tailStart, len(result), tail)
 }
 
 func (ce *customExecutor) argsToMarkdown(args json.RawMessage) (string, error) {

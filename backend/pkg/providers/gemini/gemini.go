@@ -252,8 +252,19 @@ func isRetryableGeminiError(err error) bool {
 	return false
 }
 
+func isDailyQuotaError(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "per day") ||
+		strings.Contains(msg, "perday") ||
+		strings.Contains(msg, "daily quota") ||
+		strings.Contains(msg, "requests per day")
+}
+
 func (p *geminiProvider) shouldFallback(opt pconfig.ProviderOptionsType, err error) bool {
-	if p.fallbackModel == "" || !isRetryableGeminiError(err) {
+	if p.fallbackModel == "" || !isRetryableGeminiError(err) || isDailyQuotaError(err) {
 		return false
 	}
 	return !strings.EqualFold(p.Model(opt), p.fallbackModel)

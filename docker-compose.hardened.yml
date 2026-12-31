@@ -1,8 +1,11 @@
-# Optional hardened Docker Compose overlay:
+# Hardened Docker Compose overlay:
 #   docker compose -f docker-compose.yml -f docker-compose.hardened.yml up -d
 #
-# Replaces direct /var/run/docker.sock mounting inside the pentagi container
-# with a restricted docker-socket-proxy and adds an application healthcheck.
+# - Overrides the pentagi service volume list using !override (Compose v2.24+)
+#   so /var/run/docker.sock is ACTUALLY REMOVED from the control plane container (R2).
+# - Runs the control plane container as the non-root `pentagi` user with
+#   no-new-privileges and dropped Linux capabilities (R2).
+# - Forces DOCKER_INSIDE=false so worker sandboxes never receive docker.sock (R1).
 
 services:
   docker-socket-proxy:
@@ -13,6 +16,7 @@ services:
       - CONTAINERS=1
       - IMAGES=1
       - NETWORKS=1
+      - VOLUMES=1
       - EXEC=1
       - INFO=1
       - VERSION=1
@@ -20,12 +24,18 @@ services:
       - AUTH=0
       - SECRETS=0
       - SWARM=0
+      - BUILD=0
     volumes:
       - ${PENTAGI_DOCKER_SOCKET:-/var/run/docker.sock}:/var/run/docker.sock:ro
     networks:
       - pentagi-network
 
   pentagi:
+    user: pentagi
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
     depends_on:
       docker-socket-proxy:
         condition: service_started
@@ -33,6 +43,15 @@ services:
         condition: service_healthy
     environment:
       - DOCKER_HOST=tcp://docker-socket-proxy:2375
+      - DOCKER_INSIDE=false
+      - SCOPE_BLOCK_METADATA=${SCOPE_BLOCK_METADATA:-true}
+    volumes: !override
+      - ${PENTAGI_DATA_DIR:-pentagi-data}:/opt/pentagi/data
+      - ${PENTAGI_SSL_DIR:-pentagi-ssl}:/opt/pentagi/ssl
+      - ${PENTAGI_OLLAMA_DIR:-pentagi-ollama}:/root/.ollama
+      - ${PENTAGI_LLM_SERVER_CONFIG_PATH:-./example.custom.provider.yml}:/opt/pentagi/conf/custom.provider.yml
+      - ${PENTAGI_OLLAMA_SERVER_CONFIG_PATH:-./example.ollama.provider.yml}:/opt/pentagi/conf/ollama.provider.yml
+      - ${PENTAGI_DOCKER_CERT_PATH:-./docker-ssl}:/opt/pentagi/docker/ssl
     healthcheck:
       test: ["CMD-SHELL", "wget -q --no-check-certificate -O /dev/null https://127.0.0.1:8443/api/v1/info || exit 1"]
       interval: 15s

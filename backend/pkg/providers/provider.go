@@ -134,6 +134,7 @@ type flowProvider struct {
 	embedder       embeddings.Embedder
 	graphitiClient *graphiti.Client
 
+	userID        int64
 	flowID        int64
 	dataDir       string
 	publicIP      string

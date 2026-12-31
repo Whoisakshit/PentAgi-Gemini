@@ -72,7 +72,7 @@ func (f *FallbackProvider) GetToolCallIDTemplate(ctx context.Context, prompter t
 
 func (f *FallbackProvider) Call(ctx context.Context, opt pconfig.ProviderOptionsType, prompt string) (string, error) {
 	resp, err := f.primary.Call(ctx, opt, prompt)
-	if err != nil && IsTransientError(err) {
+	if err != nil && ctx.Err() == nil && IsTransientError(err) {
 		return f.fallback.Call(ctx, opt, prompt)
 	}
 	return resp, err
@@ -85,7 +85,7 @@ func (f *FallbackProvider) CallEx(
 	streamCb streaming.Callback,
 ) (*llms.ContentResponse, error) {
 	resp, err := f.primary.CallEx(ctx, opt, chain, streamCb)
-	if err != nil && IsTransientError(err) {
+	if err != nil && ctx.Err() == nil && IsTransientError(err) {
 		return f.fallback.CallEx(ctx, opt, chain, streamCb)
 	}
 	return resp, err
@@ -99,7 +99,7 @@ func (f *FallbackProvider) CallWithTools(
 	streamCb streaming.Callback,
 ) (*llms.ContentResponse, error) {
 	resp, err := f.primary.CallWithTools(ctx, opt, chain, tools, streamCb)
-	if err != nil && IsTransientError(err) {
+	if err != nil && ctx.Err() == nil && IsTransientError(err) {
 		return f.fallback.CallWithTools(ctx, opt, chain, tools, streamCb)
 	}
 	return resp, err

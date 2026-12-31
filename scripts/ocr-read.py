@@ -1,11 +1,14 @@
 #!/usr/bin/env python3
 """
-Zero-token local OCR helper for PentAGI agents.
+Zero-token local OCR helper for Vulnix agents.
 Extracts text from images (PNG/JPG/WEBP/BMP/TIFF) and PDFs (via pdftoppm)
 using local Tesseract OCR so no LLM image tokens or extra RPM calls are spent.
+Supports optional --json output and clean exit codes.
 """
 import argparse
+import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -16,6 +19,8 @@ def ocr_image(path: str, lang: str, psm: int) -> str:
         from PIL import Image, ImageOps
         import pytesseract
     except ImportError:
+        if not shutil.which("tesseract"):
+            raise RuntimeError("tesseract binary not installed")
         out = subprocess.check_output(
             ["tesseract", path, "stdout", "-l", lang, "--psm", str(psm)],
             stderr=subprocess.DEVNULL,
@@ -29,6 +34,8 @@ def ocr_image(path: str, lang: str, psm: int) -> str:
 
 
 def ocr_pdf(path: str, lang: str, psm: int, max_pages: int) -> str:
+    if not shutil.which("pdftoppm"):
+        raise RuntimeError("pdftoppm binary not installed")
     chunks = []
     with tempfile.TemporaryDirectory(prefix="ocr-pdf-") as tmp:
         subprocess.run(
@@ -53,21 +60,46 @@ def main() -> int:
     parser.add_argument("--psm", type=int, default=6, help="Tesseract page segmentation mode (default: 6)")
     parser.add_argument("--max-pages", type=int, default=5, help="Max PDF pages to OCR (default: 5)")
     parser.add_argument("--max-chars", type=int, default=6000, help="Truncate output to keep tokens tight")
+    parser.add_argument("--json", action="store_true", dest="as_json", help="Emit structured JSON output")
     args = parser.parse_args()
 
     if not os.path.isfile(args.path):
-        print(f"File not found: {args.path}", file=sys.stderr)
+        msg = f"File not found: {args.path}"
+        if args.as_json:
+            print(json.dumps({"ok": False, "error": msg, "path": args.path}))
+        else:
+            print(msg, file=sys.stderr)
         return 1
 
-    ext = os.path.splitext(args.path)[1].lower()
-    if ext == ".pdf":
-        text = ocr_pdf(args.path, args.lang, args.psm, args.max_pages)
-    else:
-        text = ocr_image(args.path, args.lang, args.psm)
+    try:
+        ext = os.path.splitext(args.path)[1].lower()
+        if ext == ".pdf":
+            text = ocr_pdf(args.path, args.lang, args.psm, args.max_pages)
+        else:
+            text = ocr_image(args.path, args.lang, args.psm)
+    except RuntimeError as exc:
+        if args.as_json:
+            print(json.dumps({"ok": False, "error": str(exc), "path": args.path}))
+        else:
+            print(f"[OCR_ERROR] {exc}", file=sys.stderr)
+        return 2
+    except Exception as exc:
+        if args.as_json:
+            print(json.dumps({"ok": False, "error": str(exc), "path": args.path}))
+        else:
+            print(f"[OCR_ERROR] {exc}", file=sys.stderr)
+        return 3
 
+    truncated = False
     if len(text) > args.max_chars:
-        text = text[: args.max_chars] + f"\n... [truncated at {args.max_chars} chars]"
-    print(text if text else "[OCR] No readable text detected.")
+        text = text[: args.max_chars]
+        truncated = True
+
+    if args.as_json:
+        print(json.dumps({"ok": True, "path": args.path, "chars": len(text), "truncated": truncated, "text": text}))
+    else:
+        suffix = f"\n... [truncated at {args.max_chars} chars]" if truncated else ""
+        print((text + suffix) if text else "[OCR] No readable text detected.")
     return 0
 
 

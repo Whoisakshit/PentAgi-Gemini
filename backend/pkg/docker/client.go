@@ -54,16 +54,19 @@ type containerPathStatResult struct {
 }
 
 type dockerClient struct {
-	db       database.Querier
-	logger   *logrus.Logger
-	dataDir  string
-	hostDir  string
-	client   *client.Client
-	inside   bool
-	defImage string
-	socket   string
-	network  string
-	publicIP string
+	db                database.Querier
+	logger            *logrus.Logger
+	dataDir           string
+	hostDir           string
+	client            *client.Client
+	inside            bool
+	defImage          string
+	socket            string
+	network           string
+	publicIP          string
+	workerMemoryBytes int64
+	workerNanoCPUs    int64
+	noVNCPassword     string
 }
 
 type DockerClient interface {
@@ -118,6 +121,15 @@ func NewDockerClient(ctx context.Context, db database.Querier, cfg *config.Confi
 		defImage = defaultImage
 	}
 
+	workerMemoryMB := cfg.DockerWorkerMemoryMB
+	if workerMemoryMB <= 0 {
+		workerMemoryMB = 2048
+	}
+	workerCPUs := cfg.DockerWorkerCPUS
+	if workerCPUs <= 0 {
+		workerCPUs = 2
+	}
+
 	// TODO: if this process running in a docker container, we need to use the host machine's data directory
 	// maybe there need to resolve the data directory path from volume list
 	// or maybe need to sync files from container to host machine
@@ -141,6 +153,9 @@ func NewDockerClient(ctx context.Context, db database.Querier, cfg *config.Confi
 	}
 
 	logger := logrus.StandardLogger()
+	for _, warning := range cfg.SecurityWarnings() {
+		logger.Warn(warning)
+	}
 	logger.WithFields(logrus.Fields{
 		"docker_name":    info.Name,
 		"docker_arch":    info.Architecture,
@@ -151,19 +166,24 @@ func NewDockerClient(ctx context.Context, db database.Querier, cfg *config.Confi
 		"docker_inside":  inside,
 		"docker_socket":  socket,
 		"public_ip":      publicIP,
+		"worker_mem_mb":  workerMemoryMB,
+		"worker_cpus":    workerCPUs,
 	}).Debug("Docker client initialized")
 
 	return &dockerClient{
-		db:       db,
-		client:   cli,
-		dataDir:  dataDir,
-		hostDir:  hostDir,
-		logger:   logger,
-		inside:   inside,
-		defImage: defImage,
-		socket:   socket,
-		network:  netName,
-		publicIP: publicIP,
+		db:                db,
+		client:            cli,
+		dataDir:           dataDir,
+		hostDir:           hostDir,
+		logger:            logger,
+		inside:            inside,
+		defImage:          defImage,
+		socket:            socket,
+		network:           netName,
+		publicIP:          publicIP,
+		workerMemoryBytes: workerMemoryMB * 1024 * 1024,
+		workerNanoCPUs:    int64(workerCPUs * 1_000_000_000),
+		noVNCPassword:     cfg.NoVNCPassword,
 	}, nil
 }
 
@@ -279,13 +299,36 @@ func (dc *dockerClient) RunContainer(
 		hostConfig.ShmSize = 512 * 1024 * 1024 // 512 MiB
 	}
 
-	// Apply safe default CPU/memory caps so runaway browsers or fuzzers cannot
-	// freeze the host machine.
+	// Apply configurable CPU/memory/PID caps so runaway browsers or fuzzers cannot
+	// freeze the host machine or spawn fork bombs.
 	if hostConfig.Memory == 0 {
-		hostConfig.Memory = 2 * 1024 * 1024 * 1024 // 2 GiB
+		hostConfig.Memory = dc.workerMemoryBytes
+		if hostConfig.Memory <= 0 {
+			hostConfig.Memory = 2 * 1024 * 1024 * 1024 // 2 GiB fallback
+		}
 	}
 	if hostConfig.NanoCPUs == 0 {
-		hostConfig.NanoCPUs = 2 * 1_000_000_000 // 2 vCPUs
+		hostConfig.NanoCPUs = dc.workerNanoCPUs
+		if hostConfig.NanoCPUs <= 0 {
+			hostConfig.NanoCPUs = 2 * 1_000_000_000 // 2 vCPUs fallback
+		}
+	}
+	if hostConfig.PidsLimit == nil {
+		pidsLimit := int64(512)
+		hostConfig.PidsLimit = &pidsLimit
+	}
+
+	if dc.noVNCPassword != "" {
+		hasNoVNCPw := false
+		for _, env := range config.Env {
+			if strings.HasPrefix(env, "NOVNC_PASSWORD=") {
+				hasNoVNCPw = true
+				break
+			}
+		}
+		if !hasNoVNCPw {
+			config.Env = append(config.Env, "NOVNC_PASSWORD="+dc.noVNCPassword)
+		}
 	}
 
 	if hostDir == "" {

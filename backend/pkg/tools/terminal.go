@@ -5,9 +5,9 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
-	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -18,6 +18,7 @@ import (
 	"pentagi/pkg/evidence"
 	obs "pentagi/pkg/observability"
 	"pentagi/pkg/observability/langfuse"
+	"pentagi/pkg/redact"
 	"pentagi/pkg/scope"
 
 	"github.com/docker/docker/api/types/container"
@@ -40,11 +41,13 @@ const (
 )
 
 type execResult struct {
-	output string
-	err    error
+	output   string
+	exitCode int
+	err      error
 }
 
 type terminal struct {
+	userID             int64
 	flowID             int64
 	taskID             *int64
 	subtaskID          *int64
@@ -75,13 +78,33 @@ func NewTerminalTool(
 	}
 }
 
+// NewTerminalToolForUser creates a terminal tool tagged with userID so lessons
+// learned are strictly isolated per user (R3/#139).
+func NewTerminalToolForUser(
+	userID, flowID int64,
+	taskID, subtaskID *int64,
+	containerID int64, containerLID string,
+	dockerClient docker.DockerClient,
+	tlp TermLogProvider,
+	defaultExecTimeout time.Duration,
+) Tool {
+	return &terminal{
+		userID:             userID,
+		flowID:             flowID,
+		taskID:             taskID,
+		subtaskID:          subtaskID,
+		containerID:        containerID,
+		containerLID:       containerLID,
+		dockerClient:       dockerClient,
+		tlp:                tlp,
+		defaultExecTimeout: defaultExecTimeout,
+	}
+}
+
 func (t *terminal) configuredExecTimeout() time.Duration {
 	if t.defaultExecTimeout <= 0 || t.defaultExecTimeout > maxExplicitExecCommandTimeout {
-		// Zero, negative, or above the operator ceiling: cap to the maximum allowed value.
-		// Agents must never execute commands without a time bound.
 		return maxExplicitExecCommandTimeout
 	}
-
 	return t.defaultExecTimeout
 }
 
@@ -99,20 +122,20 @@ func (t *terminal) wrapCommandResult(ctx context.Context, args json.RawMessage, 
 	if err != nil {
 		observation.Event(
 			langfuse.WithEventName("terminal tool error swallowed"),
-			langfuse.WithEventInput(args),
-			langfuse.WithEventStatus(err.Error()),
+			langfuse.WithEventInput(redact.Text(string(args))),
+			langfuse.WithEventStatus(redact.Text(err.Error())),
 			langfuse.WithEventLevel(langfuse.ObservationLevelWarning),
 			langfuse.WithEventMetadata(langfuse.Metadata{
 				"tool_name": name,
-				"error":     err.Error(),
+				"error":     redact.Text(err.Error()),
 			}),
 		)
 
 		logrus.WithContext(ctx).WithError(err).WithFields(logrus.Fields{
 			"tool":   name,
-			"result": result[:min(len(result), 1000)],
+			"result": redact.Text(result[:min(len(result), 1000)]),
 		}).Error("terminal tool failed")
-		return fmt.Sprintf("terminal tool '%s' handled with error: %v", name, err), nil
+		return fmt.Sprintf("terminal tool '%s' handled with error: %v", name, redact.Text(err.Error())), nil
 	}
 	return result, nil
 }
@@ -124,7 +147,7 @@ func (t *terminal) Handle(ctx context.Context, name string, args json.RawMessage
 
 	logger := logrus.WithContext(ctx).WithFields(enrichLogrusFields(t.flowID, t.taskID, t.subtaskID, logrus.Fields{
 		"tool": name,
-		"args": string(args),
+		"args": redact.Text(string(args)),
 	}))
 
 	switch name {
@@ -134,8 +157,16 @@ func (t *terminal) Handle(ctx context.Context, name string, args json.RawMessage
 			logger.WithError(err).Error("failed to unmarshal terminal action")
 			return "", fmt.Errorf("failed to unmarshal terminal action: %w", err)
 		}
-		if policy := scope.ParsePolicy(os.Getenv("SCOPE_ALLOWED_TARGETS"), os.Getenv("SCOPE_BLOCKED_TARGETS")); policy != nil {
+		if policy := scope.PolicyFromEnv(); policy.IsActive() {
 			if err := policy.CheckCommand(action.Input); err != nil {
+				_ = evidence.RecordScanRun(t.flowID, evidence.ScanRun{
+					Tool:          "terminal",
+					Stage:         "scope_check",
+					Command:       action.Input,
+					Status:        "skipped",
+					ExitCode:      126,
+					StderrSnippet: err.Error(),
+				}, evidence.DefaultStore())
 				return t.wrapCommandResult(ctx, args, name, "", err)
 			}
 		}
@@ -173,6 +204,63 @@ func (t *terminal) Handle(ctx context.Context, name string, args json.RawMessage
 	}
 }
 
+func (t *terminal) recordExecutionOutcome(ctx context.Context, command, output string, exitCode int, duration time.Duration, err error) {
+	store := evidence.DefaultStore()
+	if strings.TrimSpace(output) != "" {
+		if capErr := evidence.CaptureFromCommandOutput(t.flowID, command, output, store); capErr != nil {
+			logrus.WithContext(ctx).WithError(capErr).Debug("failed to auto-capture command output into evidence store")
+		}
+	}
+	if lessonErr := evidence.CaptureLessonForUser(t.userID, t.flowID, command, output, exitCode, err, store); lessonErr != nil {
+		logrus.WithContext(ctx).WithError(lessonErr).Debug("failed to auto-capture lesson learned")
+	}
+
+	status := "completed"
+	stderrSnippet := ""
+	if err != nil {
+		if errors.Is(err, context.DeadlineExceeded) || strings.Contains(strings.ToLower(err.Error()), "timeout") {
+			status = "timed_out"
+			if exitCode == 0 {
+				exitCode = 124
+			}
+		} else {
+			status = "failed"
+		}
+		stderrSnippet = err.Error()
+	} else if exitCode != 0 {
+		status = "failed"
+		stderrSnippet = truncateString(output, 300)
+	}
+
+	toolName := firstCommandToken(command)
+	if runErr := evidence.RecordScanRun(t.flowID, evidence.ScanRun{
+		Tool:          toolName,
+		Command:       command,
+		Status:        status,
+		ExitCode:      exitCode,
+		DurationMs:    duration.Milliseconds(),
+		StderrSnippet: stderrSnippet,
+	}, store); runErr != nil {
+		logrus.WithContext(ctx).WithError(runErr).Debug("failed to record scan run")
+	}
+}
+
+func firstCommandToken(cmd string) string {
+	for _, tok := range strings.Fields(cmd) {
+		if strings.Contains(tok, "=") && !strings.HasPrefix(tok, "-") {
+			continue
+		}
+		if tok == "sudo" || tok == "timeout" || tok == "env" || tok == "python3" || tok == "bash" || tok == "sh" {
+			continue
+		}
+		if _, err := strconv.Atoi(tok); err == nil {
+			continue
+		}
+		return filepath.Base(tok)
+	}
+	return "shell"
+}
+
 func (t *terminal) ExecCommand(
 	ctx context.Context,
 	cwd, command string,
@@ -180,15 +268,14 @@ func (t *terminal) ExecCommand(
 	timeout time.Duration,
 ) (string, error) {
 	containerName := PrimaryTerminalName(t.flowID)
+	startTime := time.Now()
 
-	// create options for starting the exec process
 	cmd := []string{
 		"sh",
 		"-c",
 		command,
 	}
 
-	// verify container runtime status
 	isRunning, err := t.dockerClient.IsContainerRunning(ctx, t.containerLID)
 	if err != nil {
 		return "", fmt.Errorf("runtime verification failed: %w", err)
@@ -201,8 +288,8 @@ func (t *terminal) ExecCommand(
 		cwd = docker.WorkFolderPathInContainer
 	}
 
-	// Format command with working directory and ANSI styling
-	styledCommand := fmt.Sprintf("%s $ %s%s%s%s", cwd, ansiColorInputCmd, command, ansiColorReset, ansiLineTerminator)
+	// Redact authentication headers, cookies, tokens, and URL passwords before logging (R3/#118/#135).
+	styledCommand := fmt.Sprintf("%s $ %s%s%s%s", cwd, ansiColorInputCmd, redact.Text(command), ansiColorReset, ansiLineTerminator)
 	_, err = t.tlp.PutMsg(ctx, database.TermlogTypeStdin, styledCommand, t.containerID, t.taskID, t.subtaskID)
 	if err != nil {
 		return "", fmt.Errorf("failed to put terminal log (stdin): %w", err)
@@ -226,8 +313,10 @@ func (t *terminal) ExecCommand(
 		detachedCtx := context.WithoutCancel(ctx)
 
 		go func() {
-			output, err := t.getExecResult(detachedCtx, createResp.ID, timeout)
-			resultChan <- execResult{output: output, err: err}
+			output, exitCode, execErr := t.getExecResult(detachedCtx, createResp.ID, timeout)
+			// R12: Always capture background command results, exit codes, and lessons when done.
+			t.recordExecutionOutcome(detachedCtx, command, output, exitCode, time.Since(startTime), execErr)
+			resultChan <- execResult{output: output, exitCode: exitCode, err: execErr}
 		}()
 
 		select {
@@ -236,40 +325,31 @@ func (t *terminal) ExecCommand(
 				return "", fmt.Errorf("command failed: %w: %s", result.err, result.output)
 			}
 			if result.output == "" {
-				return "Command completed in background with exit code 0", nil
+				return fmt.Sprintf("Command completed in background with exit code %d", result.exitCode), nil
 			}
 			return result.output, nil
 		case <-time.After(defaultQuickCheckTimeout):
-			return fmt.Sprintf("Command started in background with timeout %s (still running)", timeout), nil
+			return fmt.Sprintf("Command started in background with timeout %s (still running); output and exit code will be captured on completion", timeout), nil
 		}
 	}
 
-	output, err := t.getExecResult(ctx, createResp.ID, timeout)
-	store := evidence.DefaultStore()
-	if err == nil && output != "" {
-		if capErr := evidence.CaptureFromCommandOutput(t.flowID, command, output, store); capErr != nil {
-			logrus.WithContext(ctx).WithError(capErr).Debug("failed to auto-capture command output into evidence store")
-		}
-	}
-	if lessonErr := evidence.CaptureLessonFromCommand(t.flowID, command, output, err, store); lessonErr != nil {
-		logrus.WithContext(ctx).WithError(lessonErr).Debug("failed to auto-capture lesson learned")
-	}
+	output, exitCode, err := t.getExecResult(ctx, createResp.ID, timeout)
+	t.recordExecutionOutcome(ctx, command, output, exitCode, time.Since(startTime), err)
 	return output, err
 }
 
-func (t *terminal) getExecResult(ctx context.Context, id string, timeout time.Duration) (string, error) {
+func (t *terminal) getExecResult(ctx context.Context, id string, timeout time.Duration) (string, int, error) {
 	if timeout > 0 {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, timeout)
 		defer cancel()
 	}
 
-	// attach to the exec process
 	resp, err := t.dockerClient.ContainerExecAttach(ctx, id, container.ExecAttachOptions{
 		Tty: true,
 	})
 	if err != nil {
-		return "", fmt.Errorf("failed to attach to exec process: %w", err)
+		return "", -1, fmt.Errorf("failed to attach to exec process: %w", err)
 	}
 	defer resp.Close()
 
@@ -284,45 +364,50 @@ func (t *terminal) getExecResult(ctx context.Context, id string, timeout time.Du
 	select {
 	case err := <-errChan:
 		if err != nil && err != io.EOF {
-			return "", fmt.Errorf("failed to copy output: %w", err)
+			return "", -1, fmt.Errorf("failed to copy output: %w", err)
 		}
 	case <-ctx.Done():
-		// Close the response to unblock io.Copy
 		resp.Close()
-
-		// Wait for the copy goroutine to finish
 		<-errChan
 
+		partial := dst.String()
 		suggestedTimeout := max(int(timeout.Seconds())-10, 10)
-		return "", fmt.Errorf(
+		// R12: Return partial output alongside timeout error so caller & evidence store retain it.
+		return partial, 124, fmt.Errorf(
 			"command execution timeout (%v). Partial output: %s. "+
 				"HINT: If this is an interactive command (shell/REPL/listener), use detach=true. "+
 				"For long batch commands, wrap with shell timeout utility: 'timeout %d <command>' to ensure clean completion",
 			ctx.Err(),
-			truncateString(dst.String(), 500),
+			redact.Text(truncateString(partial, 500)),
 			suggestedTimeout,
 		)
 	}
 
-	// wait for the exec process to finish
-	_, err = t.dockerClient.ContainerExecInspect(ctx, id)
+	inspect, err := t.dockerClient.ContainerExecInspect(ctx, id)
 	if err != nil {
-		return "", fmt.Errorf("failed to inspect exec process: %w", err)
+		return "", -1, fmt.Errorf("failed to inspect exec process: %w", err)
 	}
+	exitCode := inspect.ExitCode
 
 	results := dst.String()
-	// Style system output with color coding
-	styledOutput := fmt.Sprintf("%s%s%s%s", ansiColorSystemMsg, results, ansiColorReset, ansiLineTerminator)
+	// Redact secrets before persisting terminal stdout logs (R3/#118/#135).
+	styledOutput := fmt.Sprintf("%s%s%s%s", ansiColorSystemMsg, redact.Text(results), ansiColorReset, ansiLineTerminator)
 	_, err = t.tlp.PutMsg(ctx, database.TermlogTypeStdout, styledOutput, t.containerID, t.taskID, t.subtaskID)
 	if err != nil {
-		return "", fmt.Errorf("failed to put terminal log (stdout): %w", err)
+		return "", exitCode, fmt.Errorf("failed to put terminal log (stdout): %w", err)
 	}
 
 	if results == "" {
-		results = "Command completed successfully with exit code 0. No output produced (silent success)"
+		if exitCode == 0 {
+			results = "Command completed successfully with exit code 0. No output produced (silent success)"
+		} else {
+			results = fmt.Sprintf("Command failed with exit code %d. No output produced.", exitCode)
+		}
+	} else if exitCode != 0 {
+		results = fmt.Sprintf("%s\n[EXIT_CODE: %d]", results, exitCode)
 	}
 
-	return results, nil
+	return results, exitCode, nil
 }
 
 func (t *terminal) ReadFile(ctx context.Context, flowID int64, path string) (string, error) {
@@ -339,8 +424,7 @@ func (t *terminal) ReadFile(ctx context.Context, flowID int64, path string) (str
 	cwd := docker.WorkFolderPathInContainer
 	escapedPath := strings.ReplaceAll(path, "'", "'\"'\"'")
 	catCommand := fmt.Sprintf("cat '%s'", escapedPath)
-	// Format read file command with styling
-	styledCommand := fmt.Sprintf("%s $ %s%s%s%s", cwd, ansiColorInputCmd, catCommand, ansiColorReset, ansiLineTerminator)
+	styledCommand := fmt.Sprintf("%s $ %s%s%s%s", cwd, ansiColorInputCmd, redact.Text(catCommand), ansiColorReset, ansiLineTerminator)
 	_, err = t.tlp.PutMsg(ctx, database.TermlogTypeStdin, styledCommand, t.containerID, t.taskID, t.subtaskID)
 	if err != nil {
 		return "", fmt.Errorf("failed to put terminal log (read file cmd): %w", err)
@@ -384,10 +468,11 @@ func (t *terminal) ReadFile(ctx context.Context, flowID int64, path string) (str
 			return "", fmt.Errorf("file '%s' has invalid size %d", tarHeader.Name, tarHeader.Size)
 		}
 
-		var fileContent = make([]byte, tarHeader.Size)
-		_, err = tarReader.Read(fileContent)
-		if err != nil && err != io.EOF {
-			return "", fmt.Errorf("failed to read file '%s' content: %w", tarHeader.Name, err)
+		fileContent := make([]byte, tarHeader.Size)
+		if tarHeader.Size > 0 {
+			if _, err = io.ReadFull(tarReader, fileContent); err != nil {
+				return "", fmt.Errorf("failed to read file '%s' content: %w", tarHeader.Name, err)
+			}
 		}
 		buffer.Write(fileContent)
 
@@ -397,8 +482,7 @@ func (t *terminal) ReadFile(ctx context.Context, flowID int64, path string) (str
 	}
 
 	content := buffer.String()
-	// Style file content output
-	styledContent := fmt.Sprintf("%s%s%s%s", ansiColorSystemMsg, content, ansiColorReset, ansiLineTerminator)
+	styledContent := fmt.Sprintf("%s%s%s%s", ansiColorSystemMsg, redact.Text(content), ansiColorReset, ansiLineTerminator)
 	_, err = t.tlp.PutMsg(ctx, database.TermlogTypeStdout, styledContent, t.containerID, t.taskID, t.subtaskID)
 	if err != nil {
 		return "", fmt.Errorf("failed to put terminal log (read file content): %w", err)
@@ -418,7 +502,6 @@ func (t *terminal) WriteFile(ctx context.Context, flowID int64, content string, 
 		return "", fmt.Errorf("target container is not operational")
 	}
 
-	// Docker SDK requires TAR format for file transfer
 	tarBuffer := &bytes.Buffer{}
 	archiveWriter := tar.NewWriter(tarBuffer)
 	defer archiveWriter.Close()
@@ -452,7 +535,6 @@ func (t *terminal) WriteFile(ctx context.Context, flowID int64, content string, 
 		return "", fmt.Errorf("container file transfer failed: %w", err)
 	}
 
-	// Format success message with styling
 	successMsg := fmt.Sprintf("File successfully saved to %s", path)
 	styledMsg := fmt.Sprintf("%s%s%s%s", ansiColorSystemMsg, successMsg, ansiColorReset, ansiLineTerminator)
 	_, err = t.tlp.PutMsg(ctx, database.TermlogTypeStdin, styledMsg, t.containerID, t.taskID, t.subtaskID)

@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"pentagi/pkg/docker"
+	"pentagi/pkg/scope"
 	"pentagi/pkg/server/logger"
 	"pentagi/pkg/server/models"
 	"pentagi/pkg/server/response"
@@ -28,8 +29,9 @@ import (
 )
 
 const (
-	browserNoVNCPort  = 6080
-	defaultBrowserNet = "pentagi-network"
+	browserNoVNCPort   = 6080
+	defaultBrowserNet  = "pentagi-network"
+	isolatedBrowserNet = "vulnix-browser-net"
 )
 
 type browserStatusPayload struct {
@@ -70,18 +72,18 @@ func (s *BrowserService) resolveAuthorizedContainer(c *gin.Context) (uint64, str
 
 	uid := c.GetUint64("uid")
 	privs := c.GetStringSlice("prm")
-	var scope func(db *gorm.DB) *gorm.DB
+	var scopeFn func(db *gorm.DB) *gorm.DB
 	if slices.Contains(privs, "flows.admin") {
-		scope = func(db *gorm.DB) *gorm.DB { return db.Where("id = ?", flowID) }
+		scopeFn = func(db *gorm.DB) *gorm.DB { return db.Where("id = ?", flowID) }
 	} else if slices.Contains(privs, "flows.view") {
-		scope = func(db *gorm.DB) *gorm.DB { return db.Where("id = ? AND user_id = ?", flowID, uid) }
+		scopeFn = func(db *gorm.DB) *gorm.DB { return db.Where("id = ? AND user_id = ?", flowID, uid) }
 	} else {
 		response.Error(c, response.ErrNotPermitted, nil)
 		return 0, "", false
 	}
 
 	var flow models.Flow
-	if err = s.db.Model(&flow).Scopes(scope).Take(&flow).Error; err != nil {
+	if err = s.db.Model(&flow).Scopes(scopeFn).Take(&flow).Error; err != nil {
 		if gorm.IsRecordNotFoundError(err) {
 			response.Error(c, response.ErrFlowsNotFound, err)
 		} else {
@@ -103,9 +105,20 @@ func (s *BrowserService) resolveAuthorizedContainer(c *gin.Context) (uint64, str
 
 func (s *BrowserService) execBrowserUI(ctx context.Context, containerName string, args ...string) ([]byte, error) {
 	cmd := append([]string{"/usr/local/bin/browser-ui"}, args...)
+	var env []string
+	if pw := strings.TrimSpace(os.Getenv("NOVNC_PASSWORD")); pw != "" {
+		env = append(env, "NOVNC_PASSWORD="+pw)
+	} else {
+		// Worker noVNC is unexposed to host and gated behind Vulnix auth proxy + isolated bridge net.
+		env = append(env, "NOVNC_ALLOW_NOPW=1")
+	}
+	if strings.EqualFold(strings.TrimSpace(os.Getenv("EXTERNAL_SSL_INSECURE")), "true") {
+		env = append(env, "EXTERNAL_SSL_INSECURE=true")
+	}
 	// Keep Tty: false so closing the exec stream cannot send SIGHUP to detached daemons.
 	createResp, err := s.dockerClient.ContainerExecCreate(ctx, containerName, container.ExecOptions{
 		Cmd:          cmd,
+		Env:          env,
 		AttachStdout: true,
 		AttachStderr: true,
 		Tty:          false,
@@ -161,6 +174,19 @@ func parseBrowserStatusJSON(raw []byte, flowID uint64, containerName string) bro
 	return payload
 }
 
+func ensureIsolatedBrowserNetwork(ctx context.Context, cli *client.Client, name string) error {
+	if _, err := cli.NetworkInspect(ctx, name, network.InspectOptions{}); err == nil {
+		return nil
+	}
+	_, err := cli.NetworkCreate(ctx, name, network.CreateOptions{
+		Driver: "bridge",
+	})
+	if err != nil && !strings.Contains(strings.ToLower(err.Error()), "already exists") {
+		return err
+	}
+	return nil
+}
+
 func (s *BrowserService) resolveContainerIP(ctx context.Context, containerName string) (string, error) {
 	cli, err := client.NewClientWithOpts(client.FromEnv)
 	if err != nil {
@@ -177,18 +203,64 @@ func (s *BrowserService) resolveContainerIP(ctx context.Context, containerName s
 		return "", fmt.Errorf("worker container %s is not running", containerName)
 	}
 
+	allowShared := strings.EqualFold(strings.TrimSpace(os.Getenv("VULNIX_ALLOW_SHARED_BROWSER_NET")), "true")
+	joinNet := strings.TrimSpace(os.Getenv("VULNIX_BROWSER_NETWORK"))
+	if joinNet == "" {
+		joinNet = isolatedBrowserNet
+	}
+
 	// Determine networks visible to this PentAGI server container.
-	selfNetworks := []string{defaultBrowserNet}
+	selfNetworks := []string{}
+	selfID := ""
 	if host, err := os.Hostname(); err == nil && host != "" {
-		if selfInfo, err := cli.ContainerInspect(ctx, host); err == nil && selfInfo.NetworkSettings != nil {
-			selfNetworks = selfNetworks[:0]
-			for netName := range selfInfo.NetworkSettings.Networks {
-				selfNetworks = append(selfNetworks, netName)
+		if selfInfo, err := cli.ContainerInspect(ctx, host); err == nil {
+			selfID = selfInfo.ID
+			if selfInfo.NetworkSettings != nil {
+				for netName := range selfInfo.NetworkSettings.Networks {
+					selfNetworks = append(selfNetworks, netName)
+				}
 			}
 		}
 	}
 
-	// Return IP if already sharing a Docker network with PentAGI.
+	// Prefer the dedicated isolated browser bridge network so workers cannot reach DB/scraper services.
+	if !allowShared {
+		if err := ensureIsolatedBrowserNetwork(ctx, cli, joinNet); err != nil {
+			return "", fmt.Errorf("failed to ensure isolated browser network %s: %w", joinNet, err)
+		}
+		if selfID != "" && !slices.Contains(selfNetworks, joinNet) {
+			if err := cli.NetworkConnect(ctx, joinNet, selfID, &network.EndpointSettings{}); err != nil {
+				if !strings.Contains(strings.ToLower(err.Error()), "already exists") {
+					return "", fmt.Errorf("failed to attach server to %s: %w", joinNet, err)
+				}
+			}
+		}
+		if targetInfo.NetworkSettings != nil {
+			if ep, ok := targetInfo.NetworkSettings.Networks[joinNet]; ok && ep != nil && ep.IPAddress != "" {
+				return ep.IPAddress, nil
+			}
+		}
+		if err := cli.NetworkConnect(ctx, joinNet, targetInfo.ID, &network.EndpointSettings{}); err != nil {
+			if !strings.Contains(strings.ToLower(err.Error()), "already exists") {
+				return "", fmt.Errorf("failed to attach %s to %s: %w", containerName, joinNet, err)
+			}
+		}
+		updatedInfo, err := cli.ContainerInspect(ctx, targetInfo.ID)
+		if err != nil {
+			return "", err
+		}
+		if updatedInfo.NetworkSettings != nil {
+			if ep, ok := updatedInfo.NetworkSettings.Networks[joinNet]; ok && ep != nil && ep.IPAddress != "" {
+				return ep.IPAddress, nil
+			}
+		}
+		return "", fmt.Errorf("no IP assigned to %s on network %s", containerName, joinNet)
+	}
+
+	// Explicit opt-in legacy mode: share PentAGI's primary network.
+	if len(selfNetworks) == 0 {
+		selfNetworks = []string{defaultBrowserNet}
+	}
 	if targetInfo.NetworkSettings != nil {
 		for _, netName := range selfNetworks {
 			if ep, ok := targetInfo.NetworkSettings.Networks[netName]; ok && ep != nil && ep.IPAddress != "" {
@@ -196,28 +268,22 @@ func (s *BrowserService) resolveContainerIP(ctx context.Context, containerName s
 			}
 		}
 	}
-
-	// Otherwise attach worker container to PentAGI's network so no extra host port is exposed.
-	joinNet := defaultBrowserNet
-	if len(selfNetworks) > 0 {
-		joinNet = selfNetworks[0]
-	}
-	if err := cli.NetworkConnect(ctx, joinNet, targetInfo.ID, &network.EndpointSettings{}); err != nil {
+	legacyNet := selfNetworks[0]
+	if err := cli.NetworkConnect(ctx, legacyNet, targetInfo.ID, &network.EndpointSettings{}); err != nil {
 		if !strings.Contains(strings.ToLower(err.Error()), "already exists") {
-			return "", fmt.Errorf("failed to attach %s to %s: %w", containerName, joinNet, err)
+			return "", fmt.Errorf("failed to attach %s to %s: %w", containerName, legacyNet, err)
 		}
 	}
-
 	updatedInfo, err := cli.ContainerInspect(ctx, targetInfo.ID)
 	if err != nil {
 		return "", err
 	}
 	if updatedInfo.NetworkSettings != nil {
-		if ep, ok := updatedInfo.NetworkSettings.Networks[joinNet]; ok && ep != nil && ep.IPAddress != "" {
+		if ep, ok := updatedInfo.NetworkSettings.Networks[legacyNet]; ok && ep != nil && ep.IPAddress != "" {
 			return ep.IPAddress, nil
 		}
 	}
-	return "", fmt.Errorf("no IP assigned to %s on network %s", containerName, joinNet)
+	return "", fmt.Errorf("no IP assigned to %s on network %s", containerName, legacyNet)
 }
 
 func (s *BrowserService) GetBrowserStatus(c *gin.Context) {
@@ -252,6 +318,12 @@ func (s *BrowserService) StartBrowser(c *gin.Context) {
 	if targetURL == "" {
 		targetURL = "about:blank"
 	}
+	if targetURL != "about:blank" {
+		if err := scope.PolicyFromEnv().CheckTargetWithDNS(c.Request.Context(), targetURL); err != nil {
+			response.Error(c, response.ErrNotPermitted, fmt.Errorf("browser target blocked by scope policy: %w", err))
+			return
+		}
+	}
 
 	ctx, cancel := context.WithTimeout(c.Request.Context(), 25*time.Second)
 	defer cancel()
@@ -280,11 +352,18 @@ func (s *BrowserService) OpenBrowserURL(c *gin.Context) {
 		response.Error(c, response.ErrFlowsInvalidRequest, fmt.Errorf("url is required"))
 		return
 	}
+	targetURL := strings.TrimSpace(req.URL)
+	if targetURL != "about:blank" {
+		if err := scope.PolicyFromEnv().CheckTargetWithDNS(c.Request.Context(), targetURL); err != nil {
+			response.Error(c, response.ErrNotPermitted, fmt.Errorf("browser target blocked by scope policy: %w", err))
+			return
+		}
+	}
 
 	ctx, cancel := context.WithTimeout(c.Request.Context(), 25*time.Second)
 	defer cancel()
 
-	out, err := s.execBrowserUI(ctx, containerName, "open", strings.TrimSpace(req.URL))
+	out, err := s.execBrowserUI(ctx, containerName, "open", targetURL)
 	if err != nil {
 		response.Error(c, response.ErrInternal, fmt.Errorf("failed to open URL in live browser: %w", err))
 		return

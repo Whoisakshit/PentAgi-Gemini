@@ -12,6 +12,7 @@ import (
 	"pentagi/pkg/cast"
 	"pentagi/pkg/csum"
 	"pentagi/pkg/database"
+	"pentagi/pkg/evidence"
 	"pentagi/pkg/graphiti"
 	obs "pentagi/pkg/observability"
 	"pentagi/pkg/observability/langfuse"
@@ -107,6 +108,14 @@ func (fp *flowProvider) performAgentChain(
 	for iteration := 0; ; iteration++ {
 		if iteration >= maxCallsLimit {
 			msg := fmt.Sprintf("agent chain exceeded maximum iterations (%d)", maxCallsLimit)
+			_ = evidence.RecordScanRun(fp.flowID, evidence.ScanRun{
+				Tool:          string(optAgentType),
+				Stage:         "iteration_limit",
+				Command:       fmt.Sprintf("agent chain (%s)", optAgentType),
+				Status:        "timed_out",
+				ExitCode:      124,
+				StderrSnippet: msg,
+			}, evidence.DefaultStore())
 			logger.WithField("iteration", iteration).Error(msg)
 			return errors.New(msg)
 		}
@@ -117,6 +126,14 @@ func (fp *flowProvider) performAgentChain(
 				"iteration": iteration,
 				"limit":     maxCallsLimit,
 			}).Warn("max tool calls limit will be reached soon, invoking reflector for graceful termination")
+			_ = evidence.RecordScanRun(fp.flowID, evidence.ScanRun{
+				Tool:          string(optAgentType),
+				Stage:         "iteration_limit_warning",
+				Command:       fmt.Sprintf("agent chain (%s)", optAgentType),
+				Status:        "skipped",
+				ExitCode:      0,
+				StderrSnippet: fmt.Sprintf("approaching max tool calls limit (%d/%d); wrapping up early", iteration, maxCallsLimit),
+			}, evidence.DefaultStore())
 
 			// Format reflector message for graceful termination
 			result = &callResult{
@@ -224,6 +241,20 @@ func (fp *flowProvider) performAgentChain(
 			}
 
 			if executor.IsBarrierFunction(funcName) {
+				if funcName == tools.HackResultToolName || funcName == tools.FinalyToolName {
+					store := evidence.DefaultStore()
+					if fa, loadErr := store.Load(fp.flowID); loadErr == nil {
+						missing := fa.Coverage.MissingVulnClasses()
+						_ = evidence.SaveCheckpoint(
+							fp.flowID,
+							string(optAgentType)+"_complete",
+							fmt.Sprintf("Agent %s called %s with %d findings recorded; uncovered classes: [%s]",
+								optAgentType, funcName, len(fa.Findings), strings.Join(missing, ", ")),
+							missing,
+							store,
+						)
+					}
+				}
 				wantToStop = true
 			}
 		}

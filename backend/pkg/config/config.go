@@ -28,15 +28,18 @@ type Config struct {
 	LicenseKey     string `env:"LICENSE_KEY"`
 
 	// === Container Runtime Configuration ===
-	DockerInside                 bool   `env:"DOCKER_INSIDE" envDefault:"false"`
-	DockerNetAdmin               bool   `env:"DOCKER_NET_ADMIN" envDefault:"false"`
-	DockerSocket                 string `env:"DOCKER_SOCKET"`
-	DockerNetwork                string `env:"DOCKER_NETWORK"`
-	DockerPublicIP               string `env:"DOCKER_PUBLIC_IP" envDefault:"0.0.0.0"`
-	DockerWorkDir                string `env:"DOCKER_WORK_DIR"`
-	DockerDefaultImage           string `env:"DOCKER_DEFAULT_IMAGE" envDefault:"debian:latest"`
-	DockerDefaultImageForPentest string `env:"DOCKER_DEFAULT_IMAGE_FOR_PENTEST" envDefault:"vxcontrol/kali-linux"`
-	TerminalToolTimeout          int    `env:"TERMINAL_TOOL_TIMEOUT" envDefault:"1200"`
+	DockerInside                 bool    `env:"DOCKER_INSIDE" envDefault:"false"`
+	DockerNetAdmin               bool    `env:"DOCKER_NET_ADMIN" envDefault:"false"`
+	DockerSocket                 string  `env:"DOCKER_SOCKET"`
+	DockerNetwork                string  `env:"DOCKER_NETWORK"`
+	DockerPublicIP               string  `env:"DOCKER_PUBLIC_IP" envDefault:"0.0.0.0"`
+	DockerWorkDir                string  `env:"DOCKER_WORK_DIR"`
+	DockerDefaultImage           string  `env:"DOCKER_DEFAULT_IMAGE" envDefault:"debian:latest"`
+	DockerDefaultImageForPentest string  `env:"DOCKER_DEFAULT_IMAGE_FOR_PENTEST" envDefault:"vxcontrol/kali-linux"`
+	DockerWorkerMemoryMB         int64   `env:"DOCKER_WORKER_MEMORY_MB" envDefault:"2048"`
+	DockerWorkerCPUS             float64 `env:"DOCKER_WORKER_CPUS" envDefault:"2"`
+	NoVNCPassword                string  `env:"NOVNC_PASSWORD"`
+	TerminalToolTimeout          int     `env:"TERMINAL_TOOL_TIMEOUT" envDefault:"1200"`
 
 	// === API Server Configuration ===
 	ServerPort   int    `env:"SERVER_PORT" envDefault:"8080"`
@@ -114,10 +117,16 @@ type Config struct {
 	// GeminiFallbackModel optionally specifies a backup Gemini model to retry once on
 	// HTTP 429 (rate limit) or 5xx transient errors.
 	GeminiFallbackModel string `env:"GEMINI_FALLBACK_MODEL"`
+	// FallbackProvider optionally names a secondary configured provider (e.g. "openai",
+	// "anthropic", "deepseek", "ollama", "custom") used for cross-provider failover.
+	FallbackProvider string `env:"FALLBACK_PROVIDER"`
 
 	// === Scope Guardrails ===
 	ScopeAllowedTargets string `env:"SCOPE_ALLOWED_TARGETS"`
 	ScopeBlockedTargets string `env:"SCOPE_BLOCKED_TARGETS"`
+	ScopeBlockPrivate   bool   `env:"SCOPE_BLOCK_PRIVATE" envDefault:"false"`
+	ScopeBlockMetadata  bool   `env:"SCOPE_BLOCK_METADATA" envDefault:"true"`
+	ScopeResolveDNS     bool   `env:"SCOPE_RESOLVE_DNS" envDefault:"false"`
 
 	// === LLM Provider: AWS Bedrock ===
 	BedrockRegion       string `env:"BEDROCK_REGION" envDefault:"us-east-1"`
@@ -347,6 +356,7 @@ func (c *Config) GetSecretPatterns() []patterns.Pattern {
 		{c.ProxyURL, "Proxy URL"},
 		{c.LangfusePublicKey, "Langfuse Public Key"},
 		{c.LangfuseSecretKey, "Langfuse Secret Key"},
+		{c.NoVNCPassword, "NoVNC Password"},
 	}
 
 	for _, s := range secrets {
@@ -365,4 +375,31 @@ func (c *Config) GetSecretPatterns() []patterns.Pattern {
 	}
 
 	return result
+}
+
+// SecurityWarnings reports insecure runtime configuration defaults (#142, R1).
+func (c *Config) SecurityWarnings() []string {
+	var warnings []string
+	if c.DockerInside {
+		warnings = append(warnings, "DOCKER_INSIDE=true exposes the host Docker socket to untrusted worker sandboxes (R1)")
+	}
+	if strings.Contains(c.DatabaseURL, "postgres:postgres@") || strings.Contains(c.DatabaseURL, "pentagiuser:pentagipass@") {
+		warnings = append(warnings, "DATABASE_URL appears to use default database credentials")
+	}
+	if strings.TrimSpace(c.CookieSigningSalt) == "" {
+		warnings = append(warnings, "COOKIE_SIGNING_SALT is empty; set a random secret for session integrity")
+	}
+	for _, origin := range c.CorsOrigins {
+		if strings.TrimSpace(origin) == "*" {
+			warnings = append(warnings, "CORS_ORIGINS allows wildcard '*'")
+			break
+		}
+	}
+	if c.ExternalSSLInsecure {
+		warnings = append(warnings, "EXTERNAL_SSL_INSECURE=true disables TLS certificate verification for external requests")
+	}
+	if strings.TrimSpace(c.ScopeAllowedTargets) == "" {
+		warnings = append(warnings, "SCOPE_ALLOWED_TARGETS is empty; commands are not restricted to an explicit allowlist")
+	}
+	return warnings
 }

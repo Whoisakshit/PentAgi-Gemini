@@ -17,6 +17,7 @@ import (
 
 	obs "pentagi/pkg/observability"
 	"pentagi/pkg/observability/langfuse"
+	"pentagi/pkg/scope"
 
 	"github.com/sirupsen/logrus"
 )
@@ -151,6 +152,12 @@ func (b *browser) Handle(ctx context.Context, name string, args json.RawMessage)
 		"action": action.Action,
 		"url":    action.Url,
 	})
+
+	if policy := scope.PolicyFromEnv(); policy.IsActive() {
+		if err := policy.CheckTargetWithDNS(ctx, action.Url); err != nil {
+			return b.wrapCommandResult(ctx, name, "", action.Url, "", err)
+		}
+	}
 
 	switch action.Action {
 	case Markdown:
@@ -489,10 +496,25 @@ func (b *browser) getScreenshot(targetURL string) (string, error) {
 }
 
 func (b *browser) callScraper(url string) ([]byte, error) {
+	insecure := strings.EqualFold(strings.TrimSpace(os.Getenv("EXTERNAL_SSL_INSECURE")), "true") ||
+		strings.TrimSpace(os.Getenv("EXTERNAL_SSL_INSECURE")) == "1"
+	policy := scope.PolicyFromEnv()
 	client := &http.Client{
 		Timeout: 65 * time.Second,
 		Transport: &http.Transport{
-			TLSClientConfig: &tls.Config{InsecureSkipVerify: true},
+			TLSClientConfig: &tls.Config{InsecureSkipVerify: insecure},
+		},
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if len(via) >= 10 {
+				return fmt.Errorf("stopped after 10 redirects")
+			}
+			// Check the scraper's target query param if present, otherwise redirect URL.
+			if targetParam := req.URL.Query().Get("url"); targetParam != "" && policy.IsActive() {
+				if err := policy.CheckTargetWithDNS(req.Context(), targetParam); err != nil {
+					return err
+				}
+			}
+			return nil
 		},
 	}
 	resp, err := client.Get(url)

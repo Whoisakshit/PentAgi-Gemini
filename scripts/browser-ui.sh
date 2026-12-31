@@ -1,10 +1,14 @@
 #!/usr/bin/env bash
-# On-demand, low-RAM Live Browser supervisor for PentAGI worker containers.
+# On-demand, low-RAM Live Browser supervisor for Vulnix worker containers.
 # Zero idle CPU/RAM: only runs when started from the UI Browser tab or agent.
+# Security (R10, #134): enforces VNC password auth via x11vnc -passwdfile (auto-generated
+# per session if NOVNC_PASSWORD is unset; never uses -nopw unless NOVNC_ALLOW_NOPW=1),
+# keeps TLS verification ON unless EXTERNAL_SSL_INSECURE=true, and supports `purge`.
 # Usage:
 #   browser-ui start [url]
 #   browser-ui open <url>
 #   browser-ui stop
+#   browser-ui purge
 #   browser-ui status
 set -uo pipefail
 
@@ -14,8 +18,10 @@ NOVNC_PORT="6080"
 CDP_PORT="9222"
 STATE_DIR="/tmp/browser-ui"
 PROFILE_DIR="/tmp/browser-ui/chrome-profile"
+PASSWD_FILE="$STATE_DIR/vnc.passwd"
 NOVNC_WEB="/usr/share/novnc"
 mkdir -p "$STATE_DIR" "$PROFILE_DIR"
+chmod 700 "$STATE_DIR" "$PROFILE_DIR"
 
 CHROME_BIN=""
 find_chrome() {
@@ -79,6 +85,29 @@ print(p.pid)
 PY
 }
 
+prepare_vnc_auth() {
+    if [ "${NOVNC_ALLOW_NOPW:-0}" = "1" ]; then
+        echo "[WARN] NOVNC_ALLOW_NOPW=1 set; starting x11vnc without password" >&2
+        echo "-nopw"
+        return 0
+    fi
+    local pw="${NOVNC_PASSWORD:-}"
+    if [ -z "$pw" ]; then
+        pw="$(python3 -c 'import secrets; print(secrets.token_urlsafe(12)[:16])')"
+        echo "[AUTH] Generated ephemeral per-session VNC password file at $PASSWD_FILE" >&2
+    fi
+    if command -v x11vnc >/dev/null 2>&1; then
+        umask 077
+        x11vnc -storepasswd "$pw" "$PASSWD_FILE" >/dev/null 2>&1 || printf '%s\n' "$pw" >"$PASSWD_FILE"
+        chmod 600 "$PASSWD_FILE"
+    else
+        umask 077
+        printf '%s\n' "$pw" >"$PASSWD_FILE"
+        chmod 600 "$PASSWD_FILE"
+    fi
+    echo "-rfbauth"
+}
+
 start_all() {
     local url="${1:-about:blank}"
     export DISPLAY="$DISPLAY_NUM"
@@ -96,8 +125,15 @@ start_all() {
     fi
 
     if ! is_running x11vnc; then
-        spawn_detached x11vnc "$STATE_DIR/x11vnc.log" \
-            x11vnc -display "$DISPLAY_NUM" -forever -shared -nopw -localhost -rfbport "$VNC_PORT" -quiet -wait 30 -defer 30
+        local auth_flag
+        auth_flag="$(prepare_vnc_auth)"
+        if [ "$auth_flag" = "-rfbauth" ]; then
+            spawn_detached x11vnc "$STATE_DIR/x11vnc.log" \
+                x11vnc -display "$DISPLAY_NUM" -forever -shared -rfbauth "$PASSWD_FILE" -localhost -rfbport "$VNC_PORT" -quiet -wait 30 -defer 30
+        else
+            spawn_detached x11vnc "$STATE_DIR/x11vnc.log" \
+                x11vnc -display "$DISPLAY_NUM" -forever -shared -nopw -localhost -rfbport "$VNC_PORT" -quiet -wait 30 -defer 30
+        fi
         sleep 0.5
     fi
 
@@ -109,6 +145,10 @@ start_all() {
 
     find_chrome
     if ! is_running chrome && [ -n "$CHROME_BIN" ]; then
+        local tls_flag=()
+        if [ "${EXTERNAL_SSL_INSECURE:-false}" = "true" ]; then
+            tls_flag=(--ignore-certificate-errors)
+        fi
         spawn_detached chrome "$STATE_DIR/chrome.log" \
             "$CHROME_BIN" \
             --no-sandbox \
@@ -122,7 +162,7 @@ start_all() {
             --disable-translate \
             --no-first-run \
             --mute-audio \
-            --ignore-certificate-errors \
+            "${tls_flag[@]}" \
             --renderer-process-limit=2 \
             --js-flags="--max-old-space-size=512" \
             --window-size=1280,720 \
@@ -150,16 +190,16 @@ open_url() {
         return
     fi
     python3 - "$url" "$CDP_PORT" <<'PY' >/dev/null 2>&1 || true
-import json, sys, urllib.request, urllib.parse
+import json, os, sys, urllib.request, urllib.parse
 url, port = sys.argv[1], sys.argv[2]
+insecure = os.getenv("EXTERNAL_SSL_INSECURE", "false").lower() == "true"
 req = urllib.request.Request(f"http://127.0.0.1:{port}/json/list")
 tabs = json.loads(urllib.request.urlopen(req, timeout=3).read().decode())
 if tabs and "id" in tabs[0]:
-    # Try Playwright CDP if available for clean navigation in existing tab
     from playwright.sync_api import sync_playwright
     with sync_playwright() as p:
         b = p.chromium.connect_over_cdp(f"http://127.0.0.1:{port}")
-        ctx = b.contexts[0] if b.contexts else b.new_context(ignore_https_errors=True)
+        ctx = b.contexts[0] if b.contexts else b.new_context(ignore_https_errors=insecure)
         page = ctx.pages[0] if ctx.pages else ctx.new_page()
         page.goto(url, wait_until="domcontentloaded", timeout=20000)
 else:
@@ -179,25 +219,35 @@ stop_all() {
     print_status
 }
 
+purge_all() {
+    stop_all >/dev/null
+    rm -rf "$PROFILE_DIR" "$PASSWD_FILE" "$STATE_DIR"/*.log /tmp/web-browser-shot.png 2>/dev/null || true
+    mkdir -p "$PROFILE_DIR"
+    chmod 700 "$STATE_DIR" "$PROFILE_DIR"
+    echo '{"purged":true}'
+}
+
 print_status() {
-    local novnc=false vnc=false cdp=false chrome=false running=false
+    local novnc=false vnc=false cdp=false chrome=false running=false auth=false
     is_running websockify && novnc=true
     is_running x11vnc && vnc=true
     is_running chrome && chrome=true
+    [ -s "$PASSWD_FILE" ] && auth=true
     if curl -fsS --max-time 1 "http://127.0.0.1:$CDP_PORT/json/version" >/dev/null 2>&1; then
         cdp=true
     fi
     if [ "$novnc" = true ] && [ "$vnc" = true ] && [ "$chrome" = true ]; then
         running=true
     fi
-    printf '{"running":%s,"vnc":%s,"chrome":%s,"cdp_ready":%s,"novnc_port":%s,"cdp_port":%s}\n' \
-        "$running" "$vnc" "$chrome" "$cdp" "$NOVNC_PORT" "$CDP_PORT"
+    printf '{"running":%s,"vnc":%s,"vnc_auth":%s,"chrome":%s,"cdp_ready":%s,"novnc_port":%s,"cdp_port":%s}\n' \
+        "$running" "$vnc" "$auth" "$chrome" "$cdp" "$NOVNC_PORT" "$CDP_PORT"
 }
 
 case "${1:-status}" in
     start)  start_all "${2:-about:blank}" ;;
     open)   open_url "${2:-}" ;;
     stop)   stop_all ;;
+    purge)  purge_all ;;
     status) print_status ;;
-    *)      echo "Usage: browser-ui {start [url]|open <url>|stop|status}" >&2; exit 2 ;;
+    *)      echo "Usage: browser-ui {start [url]|open <url>|stop|purge|status}" >&2; exit 2 ;;
 esac
