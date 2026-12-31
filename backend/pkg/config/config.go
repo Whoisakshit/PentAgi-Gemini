@@ -120,6 +120,10 @@ type Config struct {
 	// FallbackProvider optionally names a secondary configured provider (e.g. "openai",
 	// "anthropic", "deepseek", "ollama", "custom") used for cross-provider failover.
 	FallbackProvider string `env:"FALLBACK_PROVIDER"`
+	// HelperProvider optionally routes lightweight roles (HelperAgentTypes) to a local
+	// or cheaper provider (e.g. "ollama") with automatic failback to primary.
+	HelperProvider   string `env:"HELPER_PROVIDER"`
+	HelperAgentTypes string `env:"HELPER_AGENT_TYPES"`
 
 	// === Scope Guardrails ===
 	ScopeAllowedTargets string `env:"SCOPE_ALLOWED_TARGETS"`

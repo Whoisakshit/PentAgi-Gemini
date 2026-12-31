@@ -343,6 +343,26 @@ func NewProviderController(
 		}
 	}
 
+	// Wire per-agent hybrid routing when HELPER_PROVIDER matches an initialized provider
+	// (e.g. offload simple,enricher,reflector,installer to local Ollama qwen3:4b).
+	if helperName := strings.TrimSpace(strings.ToLower(cfg.HelperProvider)); helperName != "" {
+		if helperPrv, ok := providers[provider.ProviderName(helperName)]; ok {
+			helperOpts := provider.ParseHelperAgentTypes(cfg.HelperAgentTypes)
+			for name, primary := range providers {
+				if strings.EqualFold(string(name), helperName) {
+					continue
+				}
+				providers[name] = provider.NewHybridProvider(primary, helperPrv, helperOpts)
+			}
+			logrus.WithFields(logrus.Fields{
+				"helper_provider": helperName,
+				"agent_types":     helperOpts,
+			}).Info("enabled hybrid per-agent LLM routing")
+		} else {
+			logrus.WithField("helper_provider", helperName).Warn("HELPER_PROVIDER is not configured/initialized; hybrid routing disabled")
+		}
+	}
+
 	summarizerAgent := csum.NewSummarizer(csum.SummarizerConfig{
 		PreserveLast:   cfg.SummarizerPreserveLast,
 		UseQA:          cfg.SummarizerUseQA,
