@@ -317,6 +317,16 @@ func (dc *dockerClient) RunContainer(
 		pidsLimit := int64(512)
 		hostConfig.PidsLimit = &pidsLimit
 	}
+	hasNoNewPrivs := false
+	for _, opt := range hostConfig.SecurityOpt {
+		if strings.HasPrefix(opt, "no-new-privileges") {
+			hasNoNewPrivs = true
+			break
+		}
+	}
+	if !hasNoNewPrivs {
+		hostConfig.SecurityOpt = append(hostConfig.SecurityOpt, "no-new-privileges:true")
+	}
 
 	if dc.noVNCPassword != "" {
 		hasNoVNCPw := false

@@ -113,11 +113,39 @@ class BenchmarkHandler(BaseHTTPRequestHandler):
             self._send(200, '{"ok":true}', "application/json", {"Access-Control-Allow-Origin": "https://app.trusted.local", "Vary": "Origin"})
         elif parsed.path == "/vuln/graphql":
             self._send(405, "use POST")
+        elif parsed.path == "/vuln/dom-xss":
+            self._send(200, "<html><script>const x = location.hash; document.body.innerHTML = x;</script></html>")
+        elif parsed.path == "/safe/dom-xss":
+            self._send(200, "<html><script>const x = location.hash; document.body.textContent = x;</script></html>")
+        elif parsed.path == "/vuln/cache":
+            xfh = self.headers.get("X-Forwarded-Host", "")
+            self._send(200, f"<html>host={xfh}</html>")
+        elif parsed.path == "/safe/cache":
+            self._send(200, "<html>host=fixed.local</html>")
+        elif parsed.path == "/vuln/hpp":
+            self._send(200, f"<html>{html.escape(parsed.query)}</html>")
+        elif parsed.path == "/safe/hpp":
+            self._send(200, "<html>static</html>")
+        elif parsed.path == "/vuln/upload":
+            self._send(200, '<form method="POST"><input type="file" name="avatar"></form>')
+        elif parsed.path == "/vuln/items":
+            lim = int(qs.get("limit", ["10"])[0])
+            self._send(200, json.dumps({"items": list(range(min(lim, 200)))}), "application/json")
+        elif parsed.path == "/safe/items":
+            self._send(200, json.dumps({"items": list(range(20))}), "application/json")
+        elif parsed.path == "/vuln/profile":
+            self._send(200, json.dumps({"id": 1, "role": "user", "is_admin": False}), "application/json")
+        elif parsed.path == "/safe/profile":
+            self._send(200, json.dumps({"id": 1, "name": "alice"}), "application/json")
         else:
             self._send(404, "not found")
 
     def do_POST(self):
-        if self.path == "/vuln/redeem":
+        if self.path == "/vuln/graphql-depth":
+            return self._send(200, json.dumps({"data": {"__typename": "Query"}}), "application/json")
+        elif self.path == "/safe/graphql-depth":
+            return self._send(400, json.dumps({"errors": [{"message": "query depth limit exceeded"}]}), "application/json")
+        elif self.path == "/vuln/redeem":
             # Deliberate TOCTOU double-spend window: checks single-use flag before sleeping/marking used
             if STATE.vuln_used:
                 return self._send(409, json.dumps({"error": "already redeemed"}), "application/json")
@@ -296,16 +324,48 @@ def main() -> int:
             mob_ok = ("android_debuggable" in out_mob and "aws_access_key" in out_mob and "AKIAIOSFODNN7EXAMPLE" not in out_mob)
             record("mobile_apk_audit", True, mob_ok, "redacted_secret=True" if mob_ok else out_mob[:120])
 
-            # 10. whitebox-scan.sh against synthetic repo
+            # 10. whitebox-scan.sh against synthetic repo (SAST, crypto misuse, IaC, offline CycloneDX SBOM)
             repo_dir = os.path.join(tmp, "repo")
+            wb_out = os.path.join(tmp, "wb")
             os.makedirs(os.path.join(repo_dir, ".github", "workflows"))
             with open(os.path.join(repo_dir, "app.py"), "w", encoding="utf-8") as fh:
-                fh.write("import yaml\ndata = yaml.load(user_input)\n")
+                fh.write("import yaml\ndata = yaml.load(user_input)\ncipher = 'AES/ECB/PKCS5Padding'\n")
+            with open(os.path.join(repo_dir, "deploy.yaml"), "w", encoding="utf-8") as fh:
+                fh.write("securityContext:\n  privileged: true\n")
+            with open(os.path.join(repo_dir, "package.json"), "w", encoding="utf-8") as fh:
+                json.dump({"dependencies": {"express": "^4.18.2"}}, fh)
             with open(os.path.join(repo_dir, ".github", "workflows", "ci.yml"), "w", encoding="utf-8") as fh:
                 fh.write("steps:\n  - uses: actions/checkout@main\n")
-            _, out_wb, _ = run_cmd(["bash", wb, repo_dir, "--out-dir", os.path.join(tmp, "wb")])
-            wb_ok = ("python_yaml_load" in out_wb and "unpinned GitHub Action" in out_wb)
+            _, out_wb, _ = run_cmd(["bash", wb, repo_dir, "--out-dir", wb_out])
+            sbom_path = os.path.join(wb_out, "sbom.cyclonedx.json")
+            wb_ok = (
+                "python_yaml_load" in out_wb
+                and "crypto_ecb" in out_wb
+                and "k8s_privileged" in out_wb
+                and "unpinned GitHub Action" in out_wb
+                and (os.path.isfile(sbom_path) or "[SCAN_STATUS] stage=syft status=ok" in out_wb)
+            )
             record("whitebox_scan", True, wb_ok)
+
+            # 11. Extended deep-web-audit checks (DOM XSS, cache poisoning, HPP, uploads, pagination, GraphQL depth, mass-assign hints)
+            dwa = os.path.join(SCRIPTS_DIR, "deep-web-audit.py")
+            for label, mode, path, expect, marker in (
+                ("dom_xss_vuln", "dom-xss", "/vuln/dom-xss", True, "[DOM_XSS_CANDIDATE]"),
+                ("dom_xss_safe", "dom-xss", "/safe/dom-xss", False, "[DOM_XSS_CANDIDATE]"),
+                ("cache_vuln", "cache", "/vuln/cache", True, "[CACHE_POISON_CANDIDATE]"),
+                ("cache_safe", "cache", "/safe/cache", False, "[CACHE_POISON_CANDIDATE]"),
+                ("hpp_vuln", "hpp", "/vuln/hpp", True, "[HPP_CANDIDATE]"),
+                ("hpp_safe", "hpp", "/safe/hpp", False, "[HPP_CANDIDATE]"),
+                ("upload_surface", "uploads", "/vuln/upload", True, "[UPLOAD_SURFACE]"),
+                ("pagination_vuln", "pagination", "/vuln/items", True, "[PAGINATION_UNBOUNDED]"),
+                ("pagination_safe", "pagination", "/safe/items", False, "[PAGINATION_UNBOUNDED]"),
+                ("gql_depth_vuln", "graphql-depth", "/vuln/graphql-depth", True, "[GRAPHQL_DEPTH_UNBOUNDED]"),
+                ("gql_depth_safe", "graphql-depth", "/safe/graphql-depth", False, "[GRAPHQL_DEPTH_UNBOUNDED]"),
+                ("mass_assign_vuln", "mass-assign-hint", "/vuln/profile", True, "[MASS_ASSIGN_HINT]"),
+                ("mass_assign_safe", "mass-assign-hint", "/safe/profile", False, "[MASS_ASSIGN_HINT]"),
+            ):
+                _, out_d, _ = run_cmd([sys.executable, dwa, "--url", f"{base}{path}", "--mode", mode])
+                record(label, expect, marker in out_d)
     finally:
         server.shutdown()
 

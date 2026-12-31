@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
 	"slices"
 	"sort"
 	"strconv"
@@ -180,14 +181,33 @@ func (rd *repeatingDetector) clearCallArguments(toolCall *llms.FunctionCall) llm
 
 type executionMonitorBuilder func() *executionMonitor
 
-// executionMonitor detects when to invoke mentor (adviser agent) for execution monitoring
+// executionMonitor detects when to invoke mentor (adviser agent) for execution monitoring,
+// including identical consecutive calls AND near-identical non-progress sequences (#95).
 type executionMonitor struct {
 	sameToolCount  int
 	totalCallCount int
 	lastToolName   string
+	lastNormKey    string
+	nearDupCount   int
+	recentKeys     []string
 	sameThreshold  int
 	totalThreshold int
 	enabled        bool
+}
+
+var normVolatileRe = regexp.MustCompile(`(?i)\b[0-9a-f]{8,}\b|\b\d{6,}\b|\s+`)
+
+func normalizeToolCallKey(tc llms.ToolCall) string {
+	if tc.FunctionCall == nil {
+		return ""
+	}
+	args := strings.ToLower(strings.TrimSpace(tc.FunctionCall.Arguments))
+	args = strings.TrimRight(args, "/")
+	args = normVolatileRe.ReplaceAllString(args, " ")
+	if len(args) > 240 {
+		args = args[:240]
+	}
+	return tc.FunctionCall.Name + "|" + args
 }
 
 // shouldInvokeMentor checks if mentor (adviser agent) should be invoked based on tool call patterns
@@ -205,7 +225,32 @@ func (emd *executionMonitor) shouldInvokeMentor(toolCall llms.ToolCall) bool {
 		emd.lastToolName = toolCall.FunctionCall.Name
 	}
 
-	return emd.sameToolCount >= emd.sameThreshold || emd.totalCallCount >= emd.totalThreshold
+	normKey := normalizeToolCallKey(toolCall)
+	if normKey != "" && normKey == emd.lastNormKey {
+		emd.nearDupCount++
+	} else {
+		emd.nearDupCount = 1
+		emd.lastNormKey = normKey
+	}
+
+	// Track sliding window of last 8 normalized calls to catch alternating A/B/A/B loops.
+	windowHits := 0
+	if normKey != "" {
+		for _, prev := range emd.recentKeys {
+			if prev == normKey {
+				windowHits++
+			}
+		}
+		emd.recentKeys = append(emd.recentKeys, normKey)
+		if len(emd.recentKeys) > 8 {
+			emd.recentKeys = emd.recentKeys[len(emd.recentKeys)-8:]
+		}
+	}
+
+	return emd.sameToolCount >= emd.sameThreshold ||
+		emd.nearDupCount >= emd.sameThreshold ||
+		windowHits >= max(2, emd.sameThreshold-1) ||
+		emd.totalCallCount >= emd.totalThreshold
 }
 
 // reset resets the execution monitor state after mentor (adviser agent) invocation
@@ -213,6 +258,9 @@ func (emd *executionMonitor) reset() {
 	emd.sameToolCount = 0
 	emd.totalCallCount = 0
 	emd.lastToolName = ""
+	emd.lastNormKey = ""
+	emd.nearDupCount = 0
+	emd.recentKeys = nil
 }
 
 func (fp *flowProvider) getTasksInfo(ctx context.Context, taskID int64) (*tasksInfo, error) {

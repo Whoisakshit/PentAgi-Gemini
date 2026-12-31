@@ -6,6 +6,12 @@ Checks:
 - Safe XML/XXE internal entity expansion canary (never reads sensitive host files)
 - Prototype pollution query parameter probe
 - Open redirect & HTTP parameter pollution (HPP)
+- DOM-based XSS static JS source-to-sink analysis
+- Safe Web Cache Poisoning unkeyed-header probe (isolated random cache-buster)
+- File-upload form surface inspection (no file uploads sent)
+- Insecure pagination limit probe (non-destructive single GET)
+- GraphQL query depth/complexity check (bounded depth 6)
+- Mass-assignment sensitive-field hint analyzer on JSON responses/schemas
 - WebSocket CSWSH cross-origin handshake probe
 - Opt-in webhook unsigned replay check (--allow-write)
 - Opt-in stored-XSS canary write->read tracker (--allow-write)
@@ -13,7 +19,9 @@ Checks:
 - Optional business-logic assertion matrix (--matrix <json>)
 
 Emits [XXE_CANDIDATE], [PROTOTYPE_POLLUTION_CANDIDATE], [OPEN_REDIRECT_CANDIDATE],
-[HPP_CANDIDATE], [WS_EXPOSED], [WEBHOOK_UNSIGNED], [ERROR_LEAK], and [SCAN_STATUS].
+[HPP_CANDIDATE], [DOM_XSS_CANDIDATE], [CACHE_POISON_CANDIDATE], [UPLOAD_SURFACE],
+[PAGINATION_UNBOUNDED], [GRAPHQL_DEPTH_UNBOUNDED], [MASS_ASSIGN_HINT],
+[WS_EXPOSED], [WEBHOOK_UNSIGNED], [ERROR_LEAK], and [SCAN_STATUS].
 """
 
 import argparse
@@ -180,10 +188,147 @@ def run_logic_matrix(matrix_path: str, insecure: bool) -> int:
     return hits
 
 
+DOM_SOURCE_RE = re.compile(r"\b(?:location\.(?:hash|search|href)|document\.(?:URL|documentURI|referrer)|window\.name|postMessage)\b")
+DOM_SINK_RE = re.compile(r"(?:\.innerHTML\s*=|\.outerHTML\s*=|document\.write\s*\(|\beval\s*\(|new\s+Function\s*\(|setTimeout\s*\(\s*[^,)]*(?:location|hash|search|referrer))")
+SENSITIVE_FIELDS = {"role", "roles", "is_admin", "isadmin", "admin", "permissions", "account_id", "tenant_id", "org_id", "price", "balance", "status", "verified", "credit", "discount"}
+
+
+def check_dom_xss(url: str, insecure: bool) -> int:
+    hits = 0
+    st, _, body = fetch(url, insecure=insecure)
+    if st <= 0:
+        return 0
+    inline_scripts = re.findall(r"<script[^>]*>(.*?)</script>", body, flags=re.IGNORECASE | re.DOTALL)
+    candidates = [("inline", s) for s in inline_scripts if s.strip()]
+    base_origin = urllib.parse.urlparse(url).netloc
+    for src in re.findall(r"""<script[^>]+src=["']([^"']+)["']""", body, flags=re.IGNORECASE)[:6]:
+        full = urllib.parse.urljoin(url, src)
+        if urllib.parse.urlparse(full).netloc == base_origin:
+            js_st, _, js_body = fetch(full, insecure=insecure)
+            if js_st == 200 and js_body:
+                candidates.append((full, js_body))
+    for label, script in candidates:
+        src_m = DOM_SOURCE_RE.search(script)
+        sink_m = DOM_SINK_RE.search(script)
+        if src_m and sink_m:
+            hits += 1
+            print(f"[DOM_XSS_CANDIDATE] {url} | script={label} source={src_m.group(0)} sink={sink_m.group(0).strip()}")
+    return hits
+
+
+def check_cache_poisoning(url: str, insecure: bool) -> int:
+    hits = 0
+    sep = "&" if "?" in url else "?"
+    buster = f"vcb={uuid.uuid4().hex[:8]}"
+    canary = f"vulnix-cb-{uuid.uuid4().hex[:6]}.example"
+    poisoned_url = f"{url}{sep}{buster}"
+    base_st, _, base_body = fetch(poisoned_url, insecure=insecure)
+    if base_st <= 0 or canary in base_body:
+        return 0
+    for hdr in ("X-Forwarded-Host", "X-Original-URL"):
+        val = canary if hdr == "X-Forwarded-Host" else f"/{canary}"
+        p_st, _, p_body = fetch(poisoned_url, headers={hdr: val}, insecure=insecure)
+        if p_st == 200 and canary in p_body:
+            # Re-fetch without the poisoned header on the same cache-buster to see if cached.
+            r_st, r_hdrs, r_body = fetch(poisoned_url, insecure=insecure)
+            cached = (r_st == 200 and canary in r_body)
+            x_cache = r_hdrs.get("x-cache", r_hdrs.get("cf-cache-status", ""))
+            hits += 1
+            print(f"[CACHE_POISON_CANDIDATE] {url} | header={hdr} reflected=true cached={cached} cache_hdr={x_cache}")
+            break
+    return hits
+
+
+def check_hpp(url: str, insecure: bool) -> int:
+    hits = 0
+    parsed = urllib.parse.urlparse(url)
+    qs = urllib.parse.parse_qs(parsed.query)
+    param = next(iter(qs.keys()), "id")
+    c1 = f"vhpp1{uuid.uuid4().hex[:4]}"
+    c2 = f"vhpp2{uuid.uuid4().hex[:4]}"
+    sep = "&" if "?" in url else "?"
+    test_url = f"{url}{sep}{param}={c1}&{param}={c2}" if not qs else url.replace(f"{param}={qs[param][0]}", f"{param}={c1}&{param}={c2}", 1)
+    st, _, body = fetch(test_url, insecure=insecure)
+    if st == 200 and c1 in body and c2 in body:
+        hits += 1
+        print(f"[HPP_CANDIDATE] {url} | param={param} reflected both duplicate values")
+    return hits
+
+
+def check_upload_surfaces(url: str, insecure: bool) -> int:
+    hits = 0
+    st, _, body = fetch(url, insecure=insecure)
+    if st <= 0:
+        return 0
+    for m in re.finditer(r"""<input[^>]*type=["']?file["']?[^>]*>""", body, flags=re.IGNORECASE):
+        tag = m.group(0)
+        accept = re.search(r"""accept=["']([^"']+)["']""", tag, flags=re.IGNORECASE)
+        accept_val = accept.group(1) if accept else "(none)"
+        hits += 1
+        print(f"[UPLOAD_SURFACE] {url} | file input found accept={accept_val}")
+    return hits
+
+
+def check_pagination(url: str, insecure: bool) -> int:
+    sep = "&" if "?" in url else "?"
+    st, _, body = fetch(f"{url}{sep}limit=5000", insecure=insecure)
+    if st != 200:
+        return 0
+    try:
+        data = json.loads(body)
+    except Exception:
+        return 0
+    items = data if isinstance(data, list) else (data.get("items") or data.get("data") or data.get("results") if isinstance(data, dict) else None)
+    if isinstance(items, list) and len(items) > 100:
+        print(f"[PAGINATION_UNBOUNDED] {url} | limit=5000 returned {len(items)} records")
+        return 1
+    return 0
+
+
+def check_graphql_depth(url: str, insecure: bool) -> int:
+    # Simple safe recursive introspection depth probe (max depth 4)
+    nested = "{ __typename " + " ".join(f"d{i}: __schema {{ types {{ name" for i in range(4)) + " } }" * 4 + " }"
+    payload = json.dumps({"query": nested}).encode("utf-8")
+    st, _, body = fetch(url, "POST", {"Content-Type": "application/json"}, payload, insecure=insecure)
+    if st == 200 and "__typename" in body and "depth" not in body.lower() and "complexity" not in body.lower():
+        print(f"[GRAPHQL_DEPTH_UNBOUNDED] {url} | deep nested query returned HTTP 200 without depth/complexity rejection")
+        return 1
+    return 0
+
+
+def check_mass_assign_hints(url: str, insecure: bool) -> int:
+    st, _, body = fetch(url, insecure=insecure)
+    if st != 200:
+        return 0
+    try:
+        data = json.loads(body)
+    except Exception:
+        return 0
+    found = set()
+    def walk(obj):
+        if isinstance(obj, dict):
+            for k, v in obj.items():
+                if str(k).lower() in SENSITIVE_FIELDS:
+                    found.add(str(k))
+                walk(v)
+        elif isinstance(obj, list):
+            for it in obj[:10]:
+                walk(it)
+    walk(data)
+    if found:
+        print(f"[MASS_ASSIGN_HINT] {url} | sensitive fields exposed in JSON: {','.join(sorted(found))}")
+        return 1
+    return 0
+
+
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Deep safe web vulnerability scanner (XXE, PP, CSWSH, Redirect, Webhook, Logic)")
+    parser = argparse.ArgumentParser(description="Deep safe web & API vulnerability scanner")
     parser.add_argument("--url", required=True)
-    parser.add_argument("--mode", choices=["all", "xxe", "pp", "redirect", "ws", "errors", "webhook", "stored-xss"], default="all")
+    parser.add_argument(
+        "--mode",
+        choices=["all", "xxe", "pp", "redirect", "dom-xss", "cache", "hpp", "uploads", "pagination", "graphql-depth", "mass-assign-hint", "ws", "errors", "webhook", "stored-xss"],
+        default="all",
+    )
     parser.add_argument("--read-url", default="", help="Optional read endpoint for stored-xss canary verification")
     parser.add_argument("--data", default="", help="Optional payload for webhook/stored-xss")
     parser.add_argument("--matrix", default="", help="Optional JSON file with business-logic matrix test cases")
@@ -197,6 +342,20 @@ def main() -> int:
     hits = 0
     if args.mode in ("all", "errors"):
         hits += check_error_leaks(args.url, args.insecure)
+    if args.mode in ("all", "dom-xss"):
+        hits += check_dom_xss(args.url, args.insecure)
+    if args.mode in ("all", "cache"):
+        hits += check_cache_poisoning(args.url, args.insecure)
+    if args.mode in ("all", "hpp"):
+        hits += check_hpp(args.url, args.insecure)
+    if args.mode in ("all", "uploads"):
+        hits += check_upload_surfaces(args.url, args.insecure)
+    if args.mode in ("all", "pagination"):
+        hits += check_pagination(args.url, args.insecure)
+    if args.mode in ("all", "mass-assign-hint"):
+        hits += check_mass_assign_hints(args.url, args.insecure)
+    if args.mode == "graphql-depth":
+        hits += check_graphql_depth(args.url, args.insecure)
     if args.mode in ("all", "pp"):
         hits += check_prototype_pollution(args.url, args.insecure)
     if args.mode in ("all", "redirect"):

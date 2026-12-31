@@ -57,13 +57,15 @@ if [ "$MODE" = "all" ] || [ "$MODE" = "ssh" ]; then
     echo "=== [2/4] SSH Banner & Policy ==="
     if [ "$TARGET" != "local" ] && command -v python3 >/dev/null 2>&1; then
         python3 - "$TARGET" <<'PY'
-import socket, sys
+import re, socket, sys
 host = sys.argv[1].split(":")[0]
 try:
     s = socket.create_connection((host, 22), timeout=4)
     banner = s.recv(256).decode("utf-8", errors="replace").strip()
     s.close()
     print(f"[SSH_BANNER] {host}:22 | {banner}")
+    if banner.startswith("SSH-1.") or re.search(r"OpenSSH_[1-6]\.", banner):
+        print(f"[SSH_WEAK] {host}:22 | legacy SSH protocol/version detected: {banner}")
 except Exception as exc:
     print(f"[SSH_CHECK] {host}:22 unreachable ({exc})")
 PY
@@ -91,9 +93,11 @@ if [ "$MODE" = "all" ] || [ "$MODE" = "local" ]; then
     {
         echo "-- UID / Caps --"
         id
-        grep -E 'CapEff|NoNewPrivs' /proc/self/status 2>/dev/null || true
+        grep -E 'CapEff|NoNewPrivs|Seccomp' /proc/self/status 2>/dev/null || true
         echo "-- Docker Socket Exposure --"
         [ -S /var/run/docker.sock ] && echo "[WARN] /var/run/docker.sock is mounted!" || echo "OK: no docker.sock"
+        echo "-- Privileged / Host Mounts --"
+        grep -qE '/dev/(sda|nvme|xvda)' /proc/mounts 2>/dev/null && echo "[WARN] host block device mounted" || echo "OK: no host block device"
         echo "-- K8s ServiceAccount Token --"
         [ -f /var/run/secrets/kubernetes.io/serviceaccount/token ] && echo "[INFO] K8s SA token mounted (check RBAC)" || echo "OK: no K8s SA token"
         echo "-- Writable SUID/Cloud Hints --"

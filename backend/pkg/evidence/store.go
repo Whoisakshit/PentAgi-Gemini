@@ -316,10 +316,27 @@ func (s *Store) Update(flowID int64, fn func(fa *FlowAssessment) (bool, error)) 
 	})
 }
 
+func ensureProvenance(fa *FlowAssessment) {
+	if fa == nil {
+		return
+	}
+	if fa.Provenance.CreatedAt.IsZero() {
+		fa.Provenance.CreatedAt = time.Now().UTC()
+	}
+	if fa.Provenance.AllowedScope == "" {
+		fa.Provenance.AllowedScope = redact.Text(strings.TrimSpace(os.Getenv("SCOPE_ALLOWED_TARGETS")))
+	}
+	if fa.Provenance.BlockedScope == "" {
+		fa.Provenance.BlockedScope = redact.Text(strings.TrimSpace(os.Getenv("SCOPE_BLOCKED_TARGETS")))
+	}
+}
+
 func loadUnlocked(p string, flowID int64) (*FlowAssessment, error) {
 	data, err := os.ReadFile(p)
 	if os.IsNotExist(err) {
-		return &FlowAssessment{FlowID: flowID}, nil
+		fa := &FlowAssessment{FlowID: flowID}
+		ensureProvenance(fa)
+		return fa, nil
 	}
 	if err != nil {
 		return nil, err
@@ -328,6 +345,7 @@ func loadUnlocked(p string, flowID int64) (*FlowAssessment, error) {
 	if err := json.Unmarshal(data, &fa); err != nil {
 		return nil, err
 	}
+	ensureProvenance(&fa)
 	return &fa, nil
 }
 

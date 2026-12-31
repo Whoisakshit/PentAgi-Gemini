@@ -1174,6 +1174,31 @@ func TestExecutionMonitorDetector_TotalCallsSequence(t *testing.T) {
 	}
 }
 
+func TestExecutionMonitorDetector_AlternatingNearDuplicateLoop(t *testing.T) {
+	emd := &executionMonitor{
+		enabled:        true,
+		sameThreshold:  3,
+		totalThreshold: 100,
+	}
+	a1 := llms.ToolCall{FunctionCall: &llms.FunctionCall{Name: "terminal", Arguments: `{"input":"curl https://app.local?ts=12345678"}`}}
+	b1 := llms.ToolCall{FunctionCall: &llms.FunctionCall{Name: "file", Arguments: `{"path":"/tmp/note.txt"}`}}
+	a2 := llms.ToolCall{FunctionCall: &llms.FunctionCall{Name: "terminal", Arguments: `{"input":"curl https://app.local?ts=99999999"}`}}
+	a3 := llms.ToolCall{FunctionCall: &llms.FunctionCall{Name: "terminal", Arguments: `{"input":"curl https://app.local?ts=87654321"}`}}
+
+	if emd.shouldInvokeMentor(a1) {
+		t.Error("first call should not trigger")
+	}
+	if emd.shouldInvokeMentor(b1) {
+		t.Error("alternating call should not trigger")
+	}
+	if emd.shouldInvokeMentor(a2) {
+		t.Error("second near-duplicate call should not trigger yet")
+	}
+	if !emd.shouldInvokeMentor(a3) {
+		t.Error("third near-duplicate alternating call should trigger mentor (#95)")
+	}
+}
+
 func mockToolCall(name string) llms.ToolCall {
 	return llms.ToolCall{FunctionCall: &llms.FunctionCall{Name: name}}
 }
