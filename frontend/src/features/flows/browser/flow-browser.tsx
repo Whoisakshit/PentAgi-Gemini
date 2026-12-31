@@ -1,4 +1,4 @@
-import { ClipboardPaste, Columns2, Globe, Loader2, Play, RefreshCw, Square } from 'lucide-react';
+import { ClipboardPaste, Columns2, Globe, KeyRound, Loader2, Play, RefreshCw, Square } from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';
 
 import { Badge } from '@/components/ui/badge';
@@ -9,6 +9,8 @@ import { api, getApiErrorMessage, unwrapApiResponse } from '@/lib/axios';
 import { useFlow } from '@/providers/flow-provider';
 
 type BrowserProfile = 'a' | 'b';
+
+const VNC_PW_STORAGE_KEY = 'vulnix_vnc_password';
 
 interface BrowserStatus {
     cdp_port: number;
@@ -21,6 +23,15 @@ interface BrowserStatus {
     running: boolean;
 }
 
+function buildNoVNCUrl(basePath: string, password: string): string {
+    if (!password) {
+        return basePath;
+    }
+    const clean = basePath.split('#')[0];
+    // Hash fragment is read client-side by noVNC (webutil.getHashVar) and never sent in HTTP requests/logs.
+    return `${clean}#password=${encodeURIComponent(password)}`;
+}
+
 function FlowBrowser() {
     const { flowId } = useFlow();
     const [activeProfile, setActiveProfile] = useState<BrowserProfile>('a');
@@ -28,6 +39,21 @@ function FlowBrowser() {
     const [statuses, setStatuses] = useState<Record<BrowserProfile, BrowserStatus | null>>({ a: null, b: null });
     const [urls, setUrls] = useState<Record<BrowserProfile, string>>({ a: '', b: '' });
     const [pasteText, setPasteText] = useState('');
+    const [vncPassword, setVncPassword] = useState<string>(() => {
+        try {
+            return window.localStorage.getItem(VNC_PW_STORAGE_KEY) || '';
+        } catch {
+            return '';
+        }
+    });
+    const [vncPwDraft, setVncPwDraft] = useState<string>(() => {
+        try {
+            return window.localStorage.getItem(VNC_PW_STORAGE_KEY) || '';
+        } catch {
+            return '';
+        }
+    });
+    const [showPwEditor, setShowPwEditor] = useState(false);
     const [loading, setLoading] = useState<Record<BrowserProfile, boolean>>({ a: false, b: false });
     const [typing, setTyping] = useState(false);
     const [error, setError] = useState<string | null>(null);
@@ -58,6 +84,23 @@ function FlowBrowser() {
         void fetchStatus('a');
         void fetchStatus('b');
     }, [fetchStatus]);
+
+    const handleSaveVncPassword = () => {
+        const trimmed = vncPwDraft.trim();
+        setVncPassword(trimmed);
+        try {
+            if (trimmed) {
+                window.localStorage.setItem(VNC_PW_STORAGE_KEY, trimmed);
+            } else {
+                window.localStorage.removeItem(VNC_PW_STORAGE_KEY);
+            }
+        } catch {
+            // ignore storage errors
+        }
+        setShowPwEditor(false);
+        // Reload active iframes once so noVNC auto-connects with the saved hash password.
+        setFrameKeys((prev) => ({ a: prev.a + 1, b: prev.b + 1 }));
+    };
 
     const handleStart = async (profile: BrowserProfile) => {
         if (!flowId) {
@@ -136,17 +179,21 @@ function FlowBrowser() {
     const currentStatus = statuses[activeProfile];
     const currentRunning = Boolean(currentStatus?.running);
     const currentLoading = loading[activeProfile];
-    const bothRunning = Boolean(statuses.a?.running) && Boolean(statuses.b?.running);
 
     const renderPane = (profile: BrowserProfile) => {
         const st = statuses[profile];
         const isRunning = Boolean(st?.running);
         const isBusy = loading[profile];
         const portLabel = profile === 'a' ? '9222' : '9223';
+        const isVisible = splitView || activeProfile === profile;
 
         if (isRunning && st?.novnc_path) {
+            const src = buildNoVNCUrl(st.novnc_path, vncPassword);
             return (
-                <div className="relative flex min-h-[360px] flex-1 flex-col overflow-hidden rounded-md border bg-black">
+                <div
+                    className={`relative min-h-[360px] flex-1 flex-col overflow-hidden rounded-md border bg-black ${isVisible ? 'flex' : 'hidden'}`}
+                    key={`pane-${profile}`}
+                >
                     {splitView && (
                         <div className="flex items-center justify-between border-b bg-muted/40 px-2 py-1 text-[11px]">
                             <span>Account {profile.toUpperCase()} (CDP {portLabel})</span>
@@ -164,15 +211,19 @@ function FlowBrowser() {
                         allow="clipboard-read; clipboard-write; fullscreen"
                         className="size-full flex-1 border-0"
                         key={`${profile}-${frameKeys[profile]}`}
-                        src={st.novnc_path}
+                        src={src}
                         title={`Live Worker Browser ${profile.toUpperCase()}`}
                     />
                 </div>
             );
         }
 
+        if (!isVisible) {
+            return null;
+        }
+
         return (
-            <Empty className="flex-1 rounded-md border border-dashed">
+            <Empty className="flex-1 rounded-md border border-dashed" key={`empty-${profile}`}>
                 <EmptyHeader>
                     <EmptyMedia variant="icon">
                         <Globe />
@@ -181,8 +232,8 @@ function FlowBrowser() {
                         Account {profile.toUpperCase()} Browser (CDP {portLabel})
                     </EmptyTitle>
                     <EmptyDescription>
-                        Isolated Chrome profile using 0 MB RAM while stopped. Start Account A and Account B side-by-side
-                        for safe IDOR/BOLA testing.
+                        Isolated Chrome profile using 0 MB RAM while stopped. Both Account A and Account B stay alive
+                        simultaneously when started.
                     </EmptyDescription>
                 </EmptyHeader>
                 <EmptyContent>
@@ -291,6 +342,17 @@ function FlowBrowser() {
                 )}
 
                 <Button
+                    className="h-8 text-xs"
+                    onClick={() => setShowPwEditor((v) => !v)}
+                    size="sm"
+                    title={vncPassword ? 'VNC password saved (click to change)' : 'Save VNC password once for auto-login'}
+                    variant={vncPassword ? 'outline' : 'secondary'}
+                >
+                    <KeyRound className="mr-1 size-3.5" />
+                    {vncPassword ? 'PW Saved' : 'Set PW'}
+                </Button>
+
+                <Button
                     disabled={currentLoading}
                     onClick={() => {
                         void fetchStatus('a');
@@ -303,6 +365,29 @@ function FlowBrowser() {
                     <RefreshCw className="size-3.5" />
                 </Button>
             </div>
+
+            {(showPwEditor || (!vncPassword && currentRunning)) && (
+                <div className="flex flex-wrap items-center gap-2 rounded-md border bg-muted/30 px-2.5 py-1.5">
+                    <span className="text-xs text-muted-foreground">
+                        Save VNC password once (stored only in this browser, sent via URL hash):
+                    </span>
+                    <Input
+                        className="h-7 max-w-[220px] text-xs"
+                        onChange={(e) => setVncPwDraft(e.target.value)}
+                        onKeyDown={(e) => {
+                            if (e.key === 'Enter') {
+                                handleSaveVncPassword();
+                            }
+                        }}
+                        placeholder="NOVNC_PASSWORD from .env"
+                        type="password"
+                        value={vncPwDraft}
+                    />
+                    <Button className="h-7 text-xs" onClick={handleSaveVncPassword} size="sm">
+                        Save &amp; Unlock
+                    </Button>
+                </div>
+            )}
 
             {currentRunning && (
                 <div className="flex items-center gap-2">
@@ -336,14 +421,11 @@ function FlowBrowser() {
                 </div>
             )}
 
-            {splitView ? (
-                <div className={`grid flex-1 gap-2 ${bothRunning || statuses.a || statuses.b ? 'grid-cols-1 lg:grid-cols-2' : 'grid-cols-1'}`}>
-                    {renderPane('a')}
-                    {renderPane('b')}
-                </div>
-            ) : (
-                renderPane(activeProfile)
-            )}
+            {/* Keep both iframes mounted so switching Account A / Account B never disconnects or closes either browser. */}
+            <div className={`flex-1 gap-2 ${splitView ? 'grid grid-cols-1 lg:grid-cols-2' : 'flex flex-col'}`}>
+                {renderPane('a')}
+                {renderPane('b')}
+            </div>
         </div>
     );
 }

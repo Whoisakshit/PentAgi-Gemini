@@ -128,12 +128,17 @@ def run_dom_sink_audit(page) -> Dict[str, Any]:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Hardened Playwright browser tool for Vulnix")
-    parser.add_argument("--url", required=True, help="Target URL to open")
+    parser.add_argument("--url", default="", help="Target URL to open (optional when reusing live page)")
+    parser.add_argument("--profile", choices=["a", "b"], default="a", help="Live Browser profile: a (9222) or b (9223)")
     parser.add_argument("--wait-ms", type=int, default=1500)
     parser.add_argument("--post-wait-ms", type=int, default=2000)
     parser.add_argument("--timeout", type=int, default=20000)
     parser.add_argument("--fill", action="append", default=[], help="CSS_SELECTOR=VALUE (repeatable)")
     parser.add_argument("--click", default="", help="Click CSS selector after filling fields")
+    parser.add_argument("--click-text", dest="click_text", default="", help="Click visible button/link by text")
+    parser.add_argument("--scroll", default="", help="Scroll pixels (e.g. 600), 'bottom', or 'top'")
+    parser.add_argument("--actions", default="", help="JSON array of navigation actions (goto/click/click_text/fill/press/select/scroll/wait_ms/wait_for)")
+    parser.add_argument("--snapshot", action="store_true", help="Print compact numbered interactive element map")
     parser.add_argument("--press-enter", action="store_true")
     parser.add_argument("--cookies-in", default="")
     parser.add_argument("--cookies-out", default="")
@@ -152,9 +157,12 @@ def main() -> int:
     parser.add_argument("--har-out", default="", help="Save redacted XHR/fetch + WebSocket capture JSON")
     parser.add_argument("--report-out", default="", help="Save correlated JSON report (DOM + OCR + network + audit)")
     parser.add_argument("--max-chars", type=int, default=4000)
-    parser.add_argument("--cdp-port", type=int, default=9222)
+    parser.add_argument("--cdp-port", type=int, default=0, help="Override CDP port (default: 9222 for profile a, 9223 for b)")
     parser.add_argument("--insecure", action="store_true", help="Disable TLS certificate verification (opt-in)")
     args = parser.parse_args()
+
+    if args.cdp_port <= 0:
+        args.cdp_port = 9223 if args.profile == "b" else 9222
 
     if args.insecure:
         print("[WARN] TLS verification disabled (--insecure)", file=sys.stderr)
@@ -219,13 +227,17 @@ def main() -> int:
             page.on("console", lambda m: len(console_msgs) < 40 and console_msgs.append(f"[{m.type}] {redact_text(m.text[:240])}"))
             page.on("pageerror", lambda err: len(page_errors) < 20 and page_errors.append(redact_text(str(err)[:300])))
 
-            resp = page.goto(args.url, wait_until="domcontentloaded", timeout=args.timeout)
-            if args.wait_ms > 0:
-                page.wait_for_timeout(args.wait_ms)
+            resp = None
+            if args.url:
+                resp = page.goto(args.url, wait_until="domcontentloaded", timeout=args.timeout)
+                if args.wait_ms > 0:
+                    page.wait_for_timeout(args.wait_ms)
+            elif not reused_live:
+                raise SystemExit("--url is required when Live Browser CDP is not running")
 
             status = resp.status if resp else 0
             body_text = page.evaluate("() => (document.body && document.body.innerText) ? document.body.innerText.trim() : ''")
-            if args.reauth_cmd and is_session_expired(page.url, body_text, status):
+            if args.reauth_cmd and args.url and is_session_expired(page.url, body_text, status):
                 print("[SESSION] Expired session detected; running --reauth-cmd", file=sys.stderr)
                 subprocess.run(args.reauth_cmd, shell=True, timeout=60, check=False)
                 if args.load_state and os.path.isfile(args.load_state):
@@ -242,6 +254,46 @@ def main() -> int:
 
             did_action = False
             last_selector = ""
+
+            if args.actions:
+                steps = json.loads(args.actions)
+                if not isinstance(steps, list):
+                    raise SystemExit("--actions must be a JSON array")
+                for idx, step in enumerate(steps[:20], 1):
+                    if not isinstance(step, dict):
+                        continue
+                    if "goto" in step:
+                        page.goto(str(step["goto"]), wait_until="domcontentloaded", timeout=args.timeout)
+                    elif "fill" in step:
+                        page.locator(str(step["fill"])).first.fill(str(step.get("value", "")), timeout=args.timeout)
+                        last_selector = str(step["fill"])
+                    elif "click" in step:
+                        page.locator(str(step["click"])).first.click(timeout=args.timeout)
+                    elif "click_text" in step:
+                        page.get_by_text(str(step["click_text"]), exact=False).first.click(timeout=args.timeout)
+                    elif "select" in step:
+                        page.locator(str(step["select"])).first.select_option(str(step.get("value", "")), timeout=args.timeout)
+                    elif "press" in step:
+                        target_sel = str(step.get("selector", last_selector))
+                        if target_sel:
+                            page.locator(target_sel).first.press(str(step["press"]), timeout=args.timeout)
+                        else:
+                            page.keyboard.press(str(step["press"]))
+                    elif "scroll" in step:
+                        sc = str(step["scroll"]).lower()
+                        if sc == "bottom":
+                            page.evaluate("() => window.scrollTo(0, document.body.scrollHeight)")
+                        elif sc == "top":
+                            page.evaluate("() => window.scrollTo(0, 0)")
+                        else:
+                            page.evaluate(f"() => window.scrollBy(0, {int(step['scroll'])})")
+                    elif "wait_for" in step:
+                        page.locator(str(step["wait_for"])).first.wait_for(timeout=args.timeout)
+                    elif "wait_ms" in step:
+                        page.wait_for_timeout(min(int(step["wait_ms"]), 10000))
+                    print(f"[ACTION {idx}] done: {list(step.keys())}")
+                    did_action = True
+
             for pair in args.fill:
                 if "=" not in pair:
                     continue
@@ -254,8 +306,21 @@ def main() -> int:
             if args.click:
                 page.locator(args.click.strip()).first.click(timeout=args.timeout)
                 did_action = True
+            elif args.click_text:
+                page.get_by_text(args.click_text.strip(), exact=False).first.click(timeout=args.timeout)
+                did_action = True
             elif args.press_enter and last_selector:
                 page.locator(last_selector).first.press("Enter", timeout=args.timeout)
+                did_action = True
+
+            if args.scroll:
+                sc = args.scroll.strip().lower()
+                if sc == "bottom":
+                    page.evaluate("() => window.scrollTo(0, document.body.scrollHeight)")
+                elif sc == "top":
+                    page.evaluate("() => window.scrollTo(0, 0)")
+                else:
+                    page.evaluate(f"() => window.scrollBy(0, {int(sc)})")
                 did_action = True
 
             if did_action and args.post_wait_ms > 0:
@@ -265,6 +330,35 @@ def main() -> int:
                     pass
                 page.wait_for_timeout(args.post_wait_ms)
                 body_text = page.evaluate("() => (document.body && document.body.innerText) ? document.body.innerText.trim() : ''")
+
+            if args.snapshot:
+                elems = page.evaluate("""() => {
+                    const out = [];
+                    const els = document.querySelectorAll('a[href], button, input, select, textarea, [role="button"]');
+                    for (const el of Array.from(els).slice(0, 60)) {
+                        const rect = el.getBoundingClientRect();
+                        if (rect.width === 0 && rect.height === 0) continue;
+                        const tag = el.tagName.toLowerCase();
+                        const text = (el.innerText || el.value || el.getAttribute('aria-label') || el.getAttribute('placeholder') || '').replace(/\\s+/g, ' ').trim().slice(0, 60);
+                        const name = el.getAttribute('name') || el.id || '';
+                        const type = el.getAttribute('type') || '';
+                        const href = tag === 'a' ? (el.getAttribute('href') || '').slice(0, 80) : '';
+                        out.push({ tag, type, name, text, href });
+                    }
+                    return out;
+                }""")
+                print("=== INTERACTIVE SNAPSHOT ===")
+                for i, el in enumerate(elems, 1):
+                    parts = [f"[{i}] <{el['tag']}>"]
+                    if el.get("type"):
+                        parts.append(f"type={el['type']}")
+                    if el.get("name"):
+                        parts.append(f"name={el['name']}")
+                    if el.get("text"):
+                        parts.append(f"text={el['text']!r}")
+                    if el.get("href"):
+                        parts.append(f"href={el['href']}")
+                    print(" ".join(parts))
 
             if args.cookies_out:
                 cookies = context.cookies()
