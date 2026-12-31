@@ -1,7 +1,10 @@
 package evidence
 
 import (
+	"context"
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -19,7 +22,25 @@ import (
 var (
 	flowLocksMu sync.Mutex
 	flowLocks   = map[string]*sync.Mutex{}
+
+	defaultDBMu sync.RWMutex
+	defaultDB   *sql.DB
 )
+
+// SetDatabase wires an optional PostgreSQL *sql.DB handle so Store.Load,
+// Store.Save, and Store.Update persist assessments transactionally into the
+// flow_assessments table (R13) while mirroring to JSON files.
+func SetDatabase(db *sql.DB) {
+	defaultDBMu.Lock()
+	defer defaultDBMu.Unlock()
+	defaultDB = db
+}
+
+func getDatabase() *sql.DB {
+	defaultDBMu.RLock()
+	defer defaultDBMu.RUnlock()
+	return defaultDB
+}
 
 func lockForPath(p string) *sync.Mutex {
 	flowLocksMu.Lock()
@@ -223,16 +244,75 @@ func (s *Store) pathForFlow(flowID int64) string {
 
 func (s *Store) Update(flowID int64, fn func(fa *FlowAssessment) (bool, error)) error {
 	p := s.pathForFlow(flowID)
+	db := getDatabase()
+	if db == nil {
+		return withFileLock(p, func() error {
+			fa, err := loadUnlocked(p, flowID)
+			if err != nil {
+				return err
+			}
+			changed, err := fn(fa)
+			if err != nil || !changed {
+				return err
+			}
+			return saveUnlocked(p, fa)
+		})
+	}
+
 	return withFileLock(p, func() error {
-		fa, err := loadUnlocked(p, flowID)
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+
+		tx, err := db.BeginTx(ctx, nil)
 		if err != nil {
-			return err
+			return fmt.Errorf("begin flow_assessments tx: %w", err)
 		}
+		defer func() { _ = tx.Rollback() }()
+
+		var raw []byte
+		var fa *FlowAssessment
+		err = tx.QueryRowContext(ctx, `SELECT payload FROM flow_assessments WHERE flow_id = $1 FOR UPDATE`, flowID).Scan(&raw)
+		if errors.Is(err, sql.ErrNoRows) {
+			fa, err = loadUnlocked(p, flowID)
+			if err != nil {
+				return err
+			}
+		} else if err != nil {
+			return fmt.Errorf("select flow_assessments for update: %w", err)
+		} else {
+			var parsed FlowAssessment
+			if err := json.Unmarshal(raw, &parsed); err != nil {
+				return fmt.Errorf("unmarshal flow_assessments payload: %w", err)
+			}
+			parsed.FlowID = flowID
+			fa = &parsed
+		}
+
 		changed, err := fn(fa)
 		if err != nil || !changed {
 			return err
 		}
-		return saveUnlocked(p, fa)
+
+		data, err := json.Marshal(fa)
+		if err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `
+			INSERT INTO flow_assessments (flow_id, user_id, payload, updated_at)
+			SELECT $1, f.user_id, $2::jsonb, NOW()
+			FROM flows f
+			WHERE f.id = $1
+			ON CONFLICT (flow_id) DO UPDATE
+			SET payload = EXCLUDED.payload, updated_at = NOW()
+		`, flowID, string(data)); err != nil {
+			return fmt.Errorf("upsert flow_assessments: %w", err)
+		}
+		if err := tx.Commit(); err != nil {
+			return fmt.Errorf("commit flow_assessments tx: %w", err)
+		}
+		// Keep a JSON backup copy on disk for compatibility/inspection.
+		_ = saveUnlocked(p, fa)
+		return nil
 	})
 }
 
@@ -265,6 +345,25 @@ func saveUnlocked(p string, fa *FlowAssessment) error {
 
 func (s *Store) Load(flowID int64) (*FlowAssessment, error) {
 	p := s.pathForFlow(flowID)
+	if db := getDatabase(); db != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+		defer cancel()
+
+		var raw []byte
+		err := db.QueryRowContext(ctx, `SELECT payload FROM flow_assessments WHERE flow_id = $1`, flowID).Scan(&raw)
+		if err == nil {
+			var fa FlowAssessment
+			if uErr := json.Unmarshal(raw, &fa); uErr != nil {
+				return nil, uErr
+			}
+			fa.FlowID = flowID
+			return &fa, nil
+		}
+		if !errors.Is(err, sql.ErrNoRows) {
+			return nil, fmt.Errorf("load flow_assessments: %w", err)
+		}
+	}
+
 	var fa *FlowAssessment
 	err := withFileLock(p, func() error {
 		var loadErr error
@@ -279,6 +378,25 @@ func (s *Store) Save(fa *FlowAssessment) error {
 		return fmt.Errorf("assessment is nil")
 	}
 	p := s.pathForFlow(fa.FlowID)
+	if db := getDatabase(); db != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+		defer cancel()
+
+		data, err := json.Marshal(fa)
+		if err != nil {
+			return err
+		}
+		if _, err := db.ExecContext(ctx, `
+			INSERT INTO flow_assessments (flow_id, user_id, payload, updated_at)
+			SELECT $1, f.user_id, $2::jsonb, NOW()
+			FROM flows f
+			WHERE f.id = $1
+			ON CONFLICT (flow_id) DO UPDATE
+			SET payload = EXCLUDED.payload, updated_at = NOW()
+		`, fa.FlowID, string(data)); err != nil {
+			return fmt.Errorf("save flow_assessments: %w", err)
+		}
+	}
 	return withFileLock(p, func() error {
 		return saveUnlocked(p, fa)
 	})

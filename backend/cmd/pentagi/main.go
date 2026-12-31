@@ -18,6 +18,7 @@ import (
 	"pentagi/pkg/controller"
 	"pentagi/pkg/database"
 	"pentagi/pkg/docker"
+	"pentagi/pkg/evidence"
 	"pentagi/pkg/graph/subscriptions"
 	obs "pentagi/pkg/observability"
 	"pentagi/pkg/observability/profiling"
@@ -124,6 +125,9 @@ func main() {
 	}
 
 	log.Println("Database schema updated successfully")
+
+	// Wire transactional PostgreSQL persistence for structured flow assessments (R13).
+	evidence.SetDatabase(db)
 
 	go profiling.Start()
 
